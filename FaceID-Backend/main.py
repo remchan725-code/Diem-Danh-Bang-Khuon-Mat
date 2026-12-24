@@ -364,6 +364,49 @@ def ghi_audit_log(cur, ca_hoc_id, sinh_vien_id, ket_qua_goc, khoang_cach, ly_do=
         (ca_hoc_id, sinh_vien_id, ket_qua_chuan, ly_do,
          diem, MODEL_VERSION, str(uuid.uuid4())),
     )
+class DiemDanhMaSVRequest(BaseModel):
+    ca_hoc_id: int
+    loai_dot: Literal["dau_gio", "cuoi_gio"]
+    ma_sv: str
+
+
+@app.post("/api/v1/diem-danh/ma-sv")
+def diem_danh_ma_sv(payload: DiemDanhMaSVRequest):
+    ma_sv = payload.ma_sv.strip()
+    if not ma_sv:
+        raise HTTPException(422, "Vui lòng nhập mã sinh viên")
+    conn = get_connection()
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute(
+                """SELECT d.id, c.lop_id FROM DotDiemDanh d
+                   JOIN CaHoc c ON c.id = d.ca_hoc_id
+                   WHERE d.ca_hoc_id = %s AND d.loai = %s AND d.trang_thai = 'mo'
+                   FOR SHARE OF d""", (payload.ca_hoc_id, payload.loai_dot))
+            dot = cur.fetchone()
+            if not dot:
+                raise HTTPException(409, "Lượt điểm danh chưa mở hoặc đã đóng")
+            dot_id, lop_id = dot
+            cur.execute(
+                """SELECT s.id, s.ho_ten FROM SinhVien s WHERE upper(s.ma_sv) = upper(%s)
+                   AND (s.lop_id = %s OR EXISTS (SELECT 1 FROM LopHoc_SinhVien ls
+                       WHERE ls.lop_id = %s AND ls.sinh_vien_id = s.id))""",
+                (ma_sv, lop_id, lop_id))
+            matches = cur.fetchall()
+            if not matches:
+                raise HTTPException(404, "Không tìm thấy mã sinh viên trong lớp của ca học")
+            if len(matches) > 1:
+                raise HTTPException(409, "Mã sinh viên không duy nhất khi bỏ qua chữ hoa/thường")
+            sv_id, ho_ten = matches[0]
+            cur.execute(
+                """INSERT INTO HangChoDiemDanh (dot_diem_danh_id, sinh_vien_id, request_id)
+                   VALUES (%s, %s, %s) ON CONFLICT (dot_diem_danh_id, sinh_vien_id)
+                   DO NOTHING RETURNING id""", (dot_id, sv_id, str(uuid.uuid4())))
+            return {"ho_ten": ho_ten, "da_co_trong_hang_cho": cur.fetchone() is None}
+    finally:
+        conn.close()
+
+
 @app.post("/api/v1/diem-danh")
 def diem_danh(payload: DiemDanhRequest):
     ket_qua = []

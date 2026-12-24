@@ -138,3 +138,14 @@ Trạng thái kiểm thử: chưa chạy kiểm thử tích hợp. Cần kiểm 
 3. Cập nhật `FaceID-Backend/main.py`: hỗ trợ đăng ký 1–5 ảnh (nhận cả 1 ảnh thẻ 3×4 rõ nét), truy vấn điểm danh qua `LopHoc_SinhVien`, thêm `POST /api/v1/yeu-cau-khuon-mat` (đưa mẫu SV tự nộp vào hàng chờ `cho_duyet` kèm ảnh đối chiếu thu nhỏ tạm) và `GET /api/v1/sinh-vien/tra-cuu/{ma_sv}` (gọi 1 mã SV trả ra danh sách lớp học phần và ca học).
 4. Cập nhật `FaceID-Administration`: thêm vai trò `sinh_vien` (`StudentPortalView.tsx`: xem lịch học, điểm danh cá nhân và nộp 1–5 ảnh khuôn mặt chờ duyệt), thêm màn hình `FaceApprovalsView.tsx` cho `dev_admin` và `giang_vien` duyệt/từ chối kèm lý do, hỗ trợ quản lý đa lớp `LopHoc_SinhVien` ngay trên `StudentsView.tsx`, và mở rộng sinh SQL cấp tài khoản `sinh_vien` trong `UserManagementView.tsx`.
 5. Lưu ý: cần chạy `FaceID-Database/migration_2026_11_25_phase1_sync.sql` trên Supabase SQL Editor rồi xuất lại `schema_supabase_snapshot.json` để xác nhận đã áp dụng xong.
+
+- 24/12/2026 — Pha 1: điểm danh bằng mã sinh viên đã chạy trên PostgreSQL thử nghiệm khi AI Core tắt.
+1. Đối chiếu schema trực tiếp trên Supabase: đã có DotDiemDanh, HangChoDiemDanh và hai mốc trong LichSuDiemDanh. API tra cứu mã SV còn cần SinhVien.khoa, CaHoc.phong_hoc và bảng LopHoc_SinhVien. Migration đầy đủ ngày 25/11 còn phụ thuộc các bảng quản trị, trong đó có NguoiDungHeThong, hiện thiếu trên project đã kiểm tra.
+2. Tạo FaceID-Database/migration_attendance_by_code.sql cho ba phần thiếu trên. Đã chạy migration trong database QA local từ schema cũ và điền đủ hai quan hệ sinh viên–lớp từ dữ liệu mẫu. Chưa áp dụng migration này lên Supabase.
+3. Bổ sung POST /api/v1/diem-danh/ma-sv trong FaceID-Backend/main.py và nối vào FaceID-Client/api_client.py, FaceID-Client/main_window.py. Khi chọn “Mã sinh viên”, người dùng nhấn Enter hoặc bấm “Gửi mã điểm danh”. Backend kiểm tra ca, lượt và lớp, sau đó đưa sinh viên vào hàng chờ để giảng viên chốt.
+4. Kết quả kiểm thử: FastAPI TestClient kết nối PostgreSQL local thật, tra cứu được ca của QA001. Cả lượt đầu giờ và cuối giờ đều từ chối khi chưa mở hoặc đã đóng, từ chối QA002 khác lớp và chỉ giữ một dòng khi QA001 nhập trùng. Sau hai lần chốt, cùng một bản ghi lần lượt có (dau_gio, cuoi_gio) = (true, false) rồi (true, true). Kiểm tra riêng trên PyQt dùng API giả lập để xác nhận nút gửi và thông báo kết quả.
+
+Mục tiêu tiếp theo:
+1. Xác nhận project Supabase dùng cho thử nghiệm, áp dụng migration tối thiểu trên project đó rồi xuất lại snapshot để đối chiếu cột, bảng liên kết lớp và quyền truy cập.
+2. Chạy trọn luồng PyQt → FastAPI → Supabase thử nghiệm với AI Core tắt trên 2–3 lớp, nhiều ca. Kiểm tra cả trường hợp gửi mã đúng lúc giảng viên đóng lượt và đối chiếu danh sách chờ với kết quả sau khi chốt.
+3. Trước khi nghiệm thu Pha 1, chốt cách tính chuyên cần khi chỉ có một mốc, kiểm tra quyền giảng viên theo lớp và hoàn thiện thống kê, xuất báo cáo.

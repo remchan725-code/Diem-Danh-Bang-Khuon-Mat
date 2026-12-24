@@ -3,7 +3,7 @@ import sys
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QStackedWidget, QWidget, QVBoxLayout,
     QLabel, QPushButton, QComboBox, QTableWidget, QTableWidgetItem,
-    QMessageBox, QGroupBox, QHBoxLayout,
+    QMessageBox, QGroupBox, QHBoxLayout, QLineEdit,
 )
 from PyQt6.QtGui import QPixmap, QImage, QPainter, QPen, QColor, QFont
 from PyQt6.QtCore import Qt
@@ -40,6 +40,12 @@ class ManHinhBatDauCa(QWidget):
         layout.addWidget(QLabel("Chọn ca học"))
         self.combo_ca = QComboBox()
         layout.addWidget(self.combo_ca)
+
+        self.phuong_thuc = QComboBox()
+        if not USE_MOCK:
+            self.phuong_thuc.addItem("Mã sinh viên", "ma_sv")
+        self.phuong_thuc.addItem("Camera", "camera")
+        layout.addWidget(self.phuong_thuc)
 
         # Nhóm cấu hình Development
         self.group_dev = QGroupBox("⚙️ Cấu hình Nhà phát triển")
@@ -120,7 +126,8 @@ class ManHinhBatDauCa(QWidget):
             camera_id = 0
             if self.debug and self.combo_camera.currentData() is not None:
                 camera_id = self.combo_camera.currentData()
-            self.chuyen_man_hinh("diem_danh_live", ca_hoc_id, camera_id)
+            self.chuyen_man_hinh("diem_danh_live", ca_hoc_id,
+                                 camera_id if self.phuong_thuc.currentData() == "camera" else None)
 
 
 class ManHinhDiemDanhLive(QWidget):
@@ -138,6 +145,14 @@ class ManHinhDiemDanhLive(QWidget):
         self.nhan_camera = QLabel("Đang chờ camera...")
         self.nhan_camera.setMinimumHeight(360)
         layout.addWidget(self.nhan_camera)
+
+        self.ma_sv = QLineEdit()
+        self.ma_sv.setPlaceholderText("Nhập mã sinh viên")
+        self.ma_sv.returnPressed.connect(self.gui_ma)
+        layout.addWidget(self.ma_sv)
+        self.nut_gui_ma = QPushButton("Gửi mã điểm danh")
+        self.nut_gui_ma.clicked.connect(self.gui_ma)
+        layout.addWidget(self.nut_gui_ma)
 
         self.nhan_ket_qua = QLabel("")
         layout.addWidget(self.nhan_ket_qua)
@@ -172,6 +187,14 @@ class ManHinhDiemDanhLive(QWidget):
         self.loai_dot = self.combo_dot.currentData()
         self.cac_khuon_mat_hien_tai = []
         self.nhan_ket_qua.setText("")
+        self.ma_sv.clear()
+        self.ma_sv.setVisible(camera_id is None)
+        self.nut_gui_ma.setVisible(camera_id is None)
+        self.nhan_camera.setVisible(camera_id is not None)
+        if camera_id is None:
+            self.worker = None
+            self.ma_sv.setFocus()
+            return
         self.worker = CameraWorker(
             ca_hoc_id,
             lambda session_id, frame: api_client.goi_diem_danh(session_id, frame, self.loai_dot),
@@ -224,6 +247,16 @@ class ManHinhDiemDanhLive(QWidget):
             self.nhan_ket_qua.setText("Vừa nhận diện: " + ", ".join(dong))
         elif cac_mat:
             self.nhan_ket_qua.setText("Phát hiện khuôn mặt chưa xác định (từ chối).")
+
+    def gui_ma(self):
+        try:
+            result = api_client.gui_ma_sv(self.ca_hoc_id, self.loai_dot, self.ma_sv.text())
+            label = "Đã có trong hàng chờ" if result["da_co_trong_hang_cho"] else "Đã vào hàng chờ"
+            self.nhan_ket_qua.setText(f"{label}: {result['ho_ten']}")
+            self.ma_sv.clear()
+        except Exception as e:
+            self.nhan_ket_qua.setText(str(e))
+        self.ma_sv.setFocus()
 
     def chon_dot(self):
         self.loai_dot = self.combo_dot.currentData()
