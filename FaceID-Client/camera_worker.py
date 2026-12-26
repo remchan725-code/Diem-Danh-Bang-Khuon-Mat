@@ -1,7 +1,11 @@
 import time
+from threading import Event
+
+import numpy as np
 import base64
 import cv2
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import QEventLoop, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtGui import QImage
  
  
 def lay_danh_sach_camera() -> list[tuple[int, str]]:
@@ -48,36 +52,104 @@ class CameraWorker(QThread):
         self._dang_chay = False
 
     def run(self):
-        cap = cv2.VideoCapture(self.camera_id)
-        if not cap.isOpened():
-            self.loi.emit(f"Không mở được webcam (Camera ID: {self.camera_id})")
-            return
-
-        lan_goi_api_gan_nhat = 0.0
+        self._lan_gui = float("-inf")
         try:
+            from PyQt6.QtMultimedia import QMediaDevices
+            devices = QMediaDevices.videoInputs()
+        except (ImportError, RuntimeError):
+            devices = []
+        if 0 <= self.camera_id < len(devices):
+            device = devices[self.camera_id]
+            if "droidcam" in device.description().casefold():
+                # Chọn đúng thiết bị Qt, tránh nhầm index với DirectShow.
+                self._doc_droidcam(device)
+                return
+        self._doc_opencv()
+
+    def _doc_droidcam(self, device):
+        from PyQt6.QtMultimedia import QCamera, QMediaCaptureSession, QVideoSink
+
+        loop = QEventLoop()
+        camera = QCamera(device)
+        for fmt in device.videoFormats():
+            if fmt.resolution().width() == 1280 and fmt.maxFrameRate() == 30:
+                camera.setCameraFormat(fmt)
+                break
+        session = QMediaCaptureSession()
+        sink = QVideoSink()
+        session.setCamera(camera)
+        session.setVideoSink(sink)
+        timer = QTimer()
+        fresh = Event()
+        sink.videoFrameChanged.connect(lambda _: fresh.set(), Qt.ConnectionType.DirectConnection)
+        last_frame = time.monotonic()
+
+        def read_latest():
+            nonlocal last_frame
+            if not self._dang_chay:
+                loop.quit()
+                return
+            if camera.error() != QCamera.Error.NoError:
+                self.loi.emit("DroidCam: " + camera.errorString())
+                loop.quit()
+                return
+            # Lấy hình mới nhất để không tích lũy khung cũ khi chờ API.
+            if not fresh.is_set():
+                if time.monotonic() - last_frame > 5:
+                    self.loi.emit("Không nhận được hình. Kiểm tra kết nối trong DroidCam Client.")
+                    loop.quit()
+                return
+            fresh.clear()
+            image = sink.videoFrame().toImage()
+            if image.isNull():
+                return
+            last_frame = time.monotonic()
+            image = image.convertToFormat(QImage.Format.Format_BGR888)
+            data = np.frombuffer(image.constBits().asstring(image.sizeInBytes()), dtype=np.uint8)
+            rows = data.reshape(image.height(), image.bytesPerLine())
+            self._xu_ly_frame(rows[:, :image.width() * 3].reshape(image.height(), image.width(), 3))
+
+        timer.timeout.connect(read_latest)
+        try:
+            camera.start()
+            timer.start(40)
+            loop.exec()
+        finally:
+            timer.stop()
+            camera.stop()
+            session.setVideoSink(None)
+            session.setCamera(None)
+
+    def _doc_opencv(self):
+        cap = cv2.VideoCapture(self.camera_id)
+        try:
+            if not cap.isOpened():
+                self.loi.emit(f"Không mở được webcam (Camera ID: {self.camera_id})")
+                return
             while self._dang_chay:
                 ok, frame = cap.read()
                 if not ok:
                     self.loi.emit("Mất tín hiệu webcam")
                     break
-
-                ok_encode, buffer = cv2.imencode(".jpg", frame)
-                if ok_encode:
-                    self.khung_hinh_moi.emit(buffer.tobytes())
-
-                bay_gio = time.time()
-                if ok_encode and bay_gio - lan_goi_api_gan_nhat >= self.khoang_cach_giay:
-                    lan_goi_api_gan_nhat = bay_gio
-                    base64_anh = base64.b64encode(buffer.tobytes()).decode("utf-8")
-                    try:
-                        ket_qua = self.goi_api_diem_danh(self.ca_hoc_id, base64_anh)
-                        self.ket_qua_diem_danh.emit(ket_qua)
-                    except Exception as e:
-                        self.loi.emit(f"Lỗi gọi API điểm danh: {e}")
-
-                self.msleep(30)  # ~30fps hiển thị — KHÔNG phải tốc độ gọi API
+                self._xu_ly_frame(frame)
+                self.msleep(30)
         finally:
             cap.release()
+
+    def _xu_ly_frame(self, frame):
+        ok, buffer = cv2.imencode(".jpg", frame)
+        if not ok:
+            return
+        jpeg = buffer.tobytes()
+        self.khung_hinh_moi.emit(jpeg)
+        now = time.monotonic()
+        if now - self._lan_gui >= self.khoang_cach_giay:
+            self._lan_gui = now
+            try:
+                result = self.goi_api_diem_danh(self.ca_hoc_id, base64.b64encode(jpeg).decode("ascii"))
+                self.ket_qua_diem_danh.emit(result)
+            except Exception as e:
+                self.loi.emit(f"Lỗi gọi API điểm danh: {e}")
 
 
 if __name__ == "__main__":

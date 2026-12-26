@@ -1,9 +1,10 @@
+import csv
 import os
 import sys
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QStackedWidget, QWidget, QVBoxLayout,
     QLabel, QPushButton, QComboBox, QTableWidget, QTableWidgetItem,
-    QMessageBox, QGroupBox, QHBoxLayout, QLineEdit,
+    QMessageBox, QGroupBox, QHBoxLayout, QLineEdit, QFileDialog, QAbstractItemView,
 )
 from PyQt6.QtGui import QPixmap, QImage, QPainter, QPen, QColor, QFont
 from PyQt6.QtCore import Qt
@@ -11,7 +12,7 @@ from PyQt6.QtCore import Qt
 # ==============================================================================
 # CẤU HÌNH MÔI TRƯỜNG
 # ==============================================================================
-# DEBUG: True -> Hiện hộp chọn camera & công cụ phát triển. False -> Sản phẩm cuối.
+# DEBUG: Bật thông tin phát triển.
 DEBUG: bool = os.getenv("APP_DEBUG", "True").lower() in ("true", "1", "yes")
 # USE_MOCK: Chỉ bật chủ động bằng `--mock` hoặc `APP_MOCK=true` để demo giao diện,
 # tuyệt đối không tự fallback khi Backend thật lỗi.
@@ -36,6 +37,10 @@ class ManHinhBatDauCa(QWidget):
         layout.addWidget(QLabel("Chọn lớp"))
         self.combo_lop = QComboBox()
         layout.addWidget(self.combo_lop)
+        if not USE_MOCK:
+            bao_cao = QPushButton("Xuất chuyên cần theo lớp (CSV)")
+            bao_cao.clicked.connect(self.xuat_chuyen_can)
+            layout.addWidget(bao_cao)
 
         layout.addWidget(QLabel("Chọn ca học"))
         self.combo_ca = QComboBox()
@@ -47,18 +52,10 @@ class ManHinhBatDauCa(QWidget):
         self.phuong_thuc.addItem("Camera", "camera")
         layout.addWidget(self.phuong_thuc)
 
-        # Nhóm cấu hình Development
-        self.group_dev = QGroupBox("⚙️ Cấu hình Nhà phát triển")
-        layout_dev = QVBoxLayout(self.group_dev)
-
-        layout_dev.addWidget(QLabel("Chọn thiết bị Camera:"))
         self.combo_camera = QComboBox()
-        layout_dev.addWidget(self.combo_camera)
-        layout.addWidget(self.group_dev)
-
-        self.group_dev.setVisible(self.debug)
-        if self.debug:
-            self.tai_danh_sach_camera()
+        layout.addWidget(self.combo_camera)
+        self.phuong_thuc.currentIndexChanged.connect(self.doi_phuong_thuc)
+        self.doi_phuong_thuc()
 
         nut_bat_dau = QPushButton("Bắt đầu điểm danh")
         nut_bat_dau.clicked.connect(self.bat_dau)
@@ -75,12 +72,47 @@ class ManHinhBatDauCa(QWidget):
 
         self.combo_lop.currentIndexChanged.connect(self.doi_lop)
 
+    def xuat_chuyen_can(self):
+        lop_id = self.combo_lop.currentData()
+        if lop_id is None:
+            return
+        try:
+            rows = api_client.chuyen_can(lop_id)
+            if not rows:
+                QMessageBox.information(self, "Chuyên cần", "Lớp chưa có kết quả đã chốt.")
+                return
+            path, _ = QFileDialog.getSaveFileName(self, "Xuất chuyên cần", f"lop_{lop_id}.csv", "CSV (*.csv)")
+            if not path:
+                return
+            with open(path, "w", encoding="utf-8-sig", newline="") as file:
+                writer = csv.writer(file)
+                writer.writerow(["Lớp", "Mã SV", "Họ tên", "Số buổi", "Có mặt", "Trễ", "Vắng", "Tỷ lệ (%)"])
+                for sv in rows:
+                    writer.writerow([lop_id, csv_text(sv["ma_sv"]), csv_text(sv["ho_ten"]),
+                                     sv["tong"], sv["co_mat"], sv["tre"], sv["vang"], sv["ty_le"]])
+                tong = sum(s["tong"] for s in rows)
+                vang = sum(s["vang"] for s in rows)
+                writer.writerow([lop_id, "", "Tổng lượt", tong, sum(s["co_mat"] for s in rows),
+                                 sum(s["tre"] for s in rows), vang, round(100 * (tong - vang) / tong, 2)])
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Không thể xuất chuyên cần", str(e))
+
+    def doi_phuong_thuc(self):
+        use_camera = self.phuong_thuc.currentData() == "camera"
+        self.combo_camera.setVisible(use_camera)
+        if use_camera:
+            self.tai_danh_sach_camera()
+
     def tai_danh_sach_camera(self):
+        selected = self.combo_camera.currentText()
         self.combo_camera.clear()
         try:
             danh_sach = lay_danh_sach_camera()
             for idx, ten in danh_sach:
                 self.combo_camera.addItem(f"[{idx}] {ten}", idx)
+            previous = self.combo_camera.findText(selected)
+            if previous >= 0:
+                self.combo_camera.setCurrentIndex(previous)
         except Exception:
             self.combo_camera.addItem("Camera 0 (Mặc định)", 0)
 
@@ -90,6 +122,7 @@ class ManHinhBatDauCa(QWidget):
             self.combo_lop.clear()
             for lop in danh_sach:
                 self.combo_lop.addItem(lop["ten_lop"], lop["id"])
+            return True
         except Exception as e:
             self.combo_lop.clear()
             self.combo_ca.clear()
@@ -100,10 +133,11 @@ class ManHinhBatDauCa(QWidget):
                 f"Chi tiết: {e}\n\nKiểm tra dịch vụ và cấu hình BACKEND_API_BASE_URL.",
             )
 
+            return False
+
     def tai_lai_toan_bo(self):
         self.tai_danh_sach_lop()
-        if self.debug:
-            self.tai_danh_sach_camera()
+        self.doi_phuong_thuc()
 
     def doi_lop(self):
         lop_id = self.combo_lop.currentData()
@@ -124,7 +158,7 @@ class ManHinhBatDauCa(QWidget):
         ca_hoc_id = self.combo_ca.currentData()
         if ca_hoc_id is not None:
             camera_id = 0
-            if self.debug and self.combo_camera.currentData() is not None:
+            if self.combo_camera.currentData() is not None:
                 camera_id = self.combo_camera.currentData()
             self.chuyen_man_hinh("diem_danh_live", ca_hoc_id,
                                  camera_id if self.phuong_thuc.currentData() == "camera" else None)
@@ -293,6 +327,10 @@ class ManHinhDiemDanhLive(QWidget):
         self.chuyen_man_hinh("tong_ket", self.ca_hoc_id)
 
 
+def csv_text(value):
+    return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
+
+
 class ManHinhTongKet(QWidget):
     def __init__(self, chuyen_man_hinh):
         super().__init__()
@@ -302,28 +340,189 @@ class ManHinhTongKet(QWidget):
         self.nhan_tieu_de = QLabel("Tổng kết")
         layout.addWidget(self.nhan_tieu_de)
 
-        self.bang = QTableWidget(0, 3)
-        self.bang.setHorizontalHeaderLabels(["Mã SV", "Họ tên", "Trạng thái"])
+        self.cot = ["Mã SV", "Họ tên", "Đầu giờ", "Cuối giờ", "Trạng thái"]
+        self.bang = QTableWidget(0, len(self.cot))
+        self.bang.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.bang.setHorizontalHeaderLabels(self.cot)
         layout.addWidget(self.bang)
+        self.xuat = QPushButton("Xuất CSV")
+        self.xuat.clicked.connect(self.xuat_csv)
+        layout.addWidget(self.xuat)
 
         nut_quay_lai = QPushButton("Về màn hình bắt đầu")
         nut_quay_lai.clicked.connect(lambda: self.chuyen_man_hinh("bat_dau_ca", None))
         layout.addWidget(nut_quay_lai)
 
     def vao_man_hinh(self, ca_hoc_id: int):
+        self.ca_hoc_id = ca_hoc_id
+        self.bang.setRowCount(0)
+        self.xuat.setEnabled(False)
+        self.nhan_tieu_de.setText(f"Ca học #{ca_hoc_id}")
         try:
             du_lieu = api_client.lay_ket_qua_diem_danh(ca_hoc_id)
-
-            self.nhan_tieu_de.setText(
-                f"Ca học #{ca_hoc_id} — {du_lieu['so_luong']} sinh viên đã điểm danh"
-            )
+            if du_lieu.get("da_chot"):
+                vang = sum(sv["trang_thai"] == "vang" for sv in du_lieu["danh_sach"])
+                self.nhan_tieu_de.setText(
+                    f"Ca #{ca_hoc_id} | Có mặt {du_lieu['so_luong'] - vang} | Vắng {vang}")
+                self.xuat.setEnabled(True)
+            else:
+                self.nhan_tieu_de.setText(f"Ca #{ca_hoc_id} | Kết quả tạm thời")
             self.bang.setRowCount(len(du_lieu["danh_sach"]))
             for hang, sv in enumerate(du_lieu["danh_sach"]):
                 self.bang.setItem(hang, 0, QTableWidgetItem(sv["ma_sv"]))
                 self.bang.setItem(hang, 1, QTableWidgetItem(sv["ho_ten"]))
-                self.bang.setItem(hang, 2, QTableWidgetItem(sv["trang_thai"]))
+                for i, moc in enumerate(("dau_gio", "cuoi_gio"), 2):
+                    self.bang.setItem(hang, i, QTableWidgetItem("Có" if sv.get(moc) else "-"))
+                nhan = {"co_mat": "Có mặt", "vang": "Vắng", "tre": "Trễ", "cho_chot": "Chờ chốt"}
+                self.bang.setItem(hang, 4, QTableWidgetItem(nhan.get(sv["trang_thai"], sv["trang_thai"])))
+            self.bang.resizeColumnsToContents()
         except Exception as e:
             QMessageBox.warning(self, "Lỗi API", f"Không thể tải kết quả điểm danh: {e}")
+
+    def xuat_csv(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Xuất CSV", f"ca_{self.ca_hoc_id}.csv", "CSV (*.csv)")
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8-sig", newline="") as file:
+                writer = csv.writer(file)
+                writer.writerow(["Ca học", *self.cot])
+                for row in range(self.bang.rowCount()):
+                    cells = [self.bang.item(row, i).text() for i in range(len(self.cot))]
+                    for i in (0, 1):
+                        cells[i] = csv_text(cells[i])
+                    writer.writerow([self.ca_hoc_id, *cells])
+        except OSError as e:
+            QMessageBox.warning(self, "Không thể xuất CSV", str(e))
+
+
+class ManHinhVaiTro(QWidget):
+    def __init__(self, vao_lop):
+        super().__init__()
+        self.vao_lop = vao_lop
+        self.setObjectName("vaiTro")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.setStyleSheet("""
+            QWidget#vaiTro { background: #f1f6fc; }
+            QLabel { color: #455670; font: 15px 'Segoe UI'; }
+            QLabel#brand { color: #145baf; font: bold 14px 'Segoe UI'; letter-spacing: 2px; }
+            QLabel#title { color: #132c4c; font: bold 30px 'Segoe UI'; }
+            QPushButton { background: white; color: #174678; border: 2px solid #d7e3f1;
+                border-radius: 16px; font: bold 19px 'Segoe UI'; padding: 14px; }
+            QPushButton#student { color: #09685e; border-color: #bfdfd9; }
+            QPushButton:hover, QPushButton:focus { background: #e2eeff; border-color: #286ad1; }
+            QPushButton#student:hover, QPushButton#student:focus {
+                background: #dff7f1; border-color: #138879; }
+            QPushButton#primary { background: #175eb9; color: white; font-size: 16px; }
+            QPushButton#primary:hover { background: #10488f; }
+            QPushButton#back { background: transparent; border: none; font-size: 15px; }
+            QPushButton#back:hover, QPushButton#back:focus { color: #1268d5; }
+            QLineEdit { background: white; color: #132c4c; padding: 12px;
+                border: 1px solid #b4c7de; border-radius: 8px; font-size: 16px; }
+            QLineEdit:focus { border-color: #175eb9; }
+            QLabel#error { color: #ac3131; }
+        """)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(36, 32, 36, 32)
+        layout.setSpacing(14)
+        layout.addStretch()
+        brand = QLabel("FACE ID   /   ĐIỂM DANH")
+        brand.setObjectName("brand")
+        layout.addWidget(brand, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.title = QLabel()
+        self.title.setObjectName("title")
+        layout.addWidget(self.title, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.pages = QStackedWidget()
+        self.pages.setMinimumWidth(540)
+        self.pages.setMaximumWidth(620)
+        layout.addWidget(self.pages)
+        layout.setAlignment(self.pages, Qt.AlignmentFlag.AlignHCenter)
+
+        choices = QWidget()
+        row = QHBoxLayout(choices)
+        row.setSpacing(18)
+        self.teacher = QPushButton("Giảng viên")
+        self.student = QPushButton("Sinh viên")
+        self.student.setObjectName("student")
+        for button, caption in [(self.teacher, "Quản lý ca và xem kết quả"),
+                                (self.student, "Hướng dẫn điểm danh tại lớp")]:
+            column = QVBoxLayout()
+            button.setMinimumHeight(108)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            column.addStretch()
+            column.addWidget(button)
+            note = QLabel(caption)
+            note.setWordWrap(True)
+            note.setMinimumHeight(44)
+            note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            column.addWidget(note)
+            column.addStretch()
+            row.addLayout(column, 1)
+        self.pages.addWidget(choices)
+
+        login = QWidget()
+        form = QVBoxLayout(login)
+        self.email = QLineEdit()
+        self.email.setPlaceholderText("Email giảng viên")
+        self.password = QLineEdit()
+        self.password.setPlaceholderText("Mật khẩu")
+        self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.submit = QPushButton("Đăng nhập")
+        self.submit.setObjectName("primary")
+        self.error = QLabel()
+        self.error.setWordWrap(True)
+        self.error.setObjectName("error")
+        self.error.setTextFormat(Qt.TextFormat.PlainText)
+        for widget in (self.email, self.password, self.submit, self.error):
+            form.addWidget(widget)
+        self.pages.addWidget(login)
+
+        guide = QLabel(
+            "<b>1. Chờ giảng viên mở lượt</b><br>Kiểm tra đúng lớp và ca học trên máy điểm danh."
+            "<p><b>2. Điểm danh tại máy của lớp</b><br>Nhập mã sinh viên và nhấn Enter, "
+            "hoặc nhìn vào camera theo phương thức giảng viên đã chọn.</p>"
+            "<b>3. Kiểm tra kết quả</b><br>Chờ xác nhận và nhớ điểm danh cả đầu giờ lẫn cuối giờ.")
+        guide.setWordWrap(True)
+        guide.setMargin(12)
+        self.pages.addWidget(guide)
+        self.back = QPushButton("←  Chọn lại vai trò")
+        self.back.setObjectName("back")
+        layout.addWidget(self.back, alignment=Qt.AlignmentFlag.AlignCenter)
+        layout.addStretch()
+        self.teacher.clicked.connect(self.mo_giang_vien)
+        self.student.clicked.connect(lambda: self.hien(2))
+        self.back.clicked.connect(lambda: self.hien(0))
+        self.submit.clicked.connect(self.dang_nhap)
+        self.password.returnPressed.connect(self.dang_nhap)
+        self.email.returnPressed.connect(self.password.setFocus)
+        self.hien(0)
+
+    def hien(self, index):
+        self.password.clear()
+        self.email.clear()
+        self.error.clear()
+        self.title.setText(("Bạn là ai?", "Đăng nhập giảng viên", "Điểm danh dành cho sinh viên")[index])
+        self.pages.setCurrentIndex(index)
+        self.back.setVisible(index != 0)
+        (self.teacher, self.email, self.back)[index].setFocus()
+
+    def mo_giang_vien(self):
+        if USE_MOCK:
+            self.vao_lop()
+        else:
+            self.hien(1)
+
+    def dang_nhap(self):
+        if not self.email.text().strip() or not self.password.text():
+            self.error.setText("Vui lòng nhập email và mật khẩu.")
+            return
+        try:
+            api_client.dang_nhap(self.email.text(), self.password.text())
+            self.vao_lop()
+        except (ValueError, RuntimeError) as exc:
+            self.error.setText(str(exc))
+        finally:
+            self.password.clear()
 
 
 class CuaSoChinh(QMainWindow):
@@ -342,6 +541,8 @@ class CuaSoChinh(QMainWindow):
         self.stack = QStackedWidget()
         self.setCentralWidget(self.stack)
 
+        self.vai_tro = ManHinhVaiTro(self.vao_lop)
+        self.stack.addWidget(self.vai_tro)
         self.man_bat_dau = ManHinhBatDauCa(self.chuyen_man_hinh, debug=self.debug)
         self.man_diem_danh = ManHinhDiemDanhLive(self.chuyen_man_hinh)
         self.man_tong_ket = ManHinhTongKet(self.chuyen_man_hinh)
@@ -350,7 +551,24 @@ class CuaSoChinh(QMainWindow):
         self.stack.addWidget(self.man_diem_danh)
         self.stack.addWidget(self.man_tong_ket)
 
-        self.man_bat_dau.tai_danh_sach_lop()
+        self.doi_vai_tro = QPushButton("Chọn lại vai trò" if USE_MOCK else "Đăng xuất và chọn lại vai trò")
+        self.doi_vai_tro.clicked.connect(self.ve_trang_chu)
+        self.man_bat_dau.layout().addWidget(self.doi_vai_tro)
+
+    def vao_lop(self):
+        if self.man_bat_dau.tai_danh_sach_lop():
+            self.vai_tro.hien(0)
+            self.stack.setCurrentWidget(self.man_bat_dau)
+        elif not USE_MOCK:
+            api_client.dang_xuat()
+
+    def ve_trang_chu(self):
+        if not USE_MOCK:
+            api_client.dang_xuat()
+        self.man_bat_dau.combo_lop.clear()
+        self.man_bat_dau.combo_ca.clear()
+        self.stack.setCurrentWidget(self.vai_tro)
+        self.vai_tro.hien(0)
 
     def chuyen_man_hinh(self, ten_man_hinh: str, ca_hoc_id, camera_id: int = 0):
         if ten_man_hinh == "diem_danh_live":

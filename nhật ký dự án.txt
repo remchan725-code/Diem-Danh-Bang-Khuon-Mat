@@ -149,3 +149,20 @@ Mục tiêu tiếp theo:
 1. Xác nhận project Supabase dùng cho thử nghiệm, áp dụng migration tối thiểu trên project đó rồi xuất lại snapshot để đối chiếu cột, bảng liên kết lớp và quyền truy cập.
 2. Chạy trọn luồng PyQt → FastAPI → Supabase thử nghiệm với AI Core tắt trên 2–3 lớp, nhiều ca. Kiểm tra cả trường hợp gửi mã đúng lúc giảng viên đóng lượt và đối chiếu danh sách chờ với kết quả sau khi chốt.
 3. Trước khi nghiệm thu Pha 1, chốt cách tính chuyên cần khi chỉ có một mốc, kiểm tra quyền giảng viên theo lớp và hoàn thiện thống kê, xuất báo cáo.
+
+- 26/12/2026 — Kiểm thử Pha 1 trên local và thống kê chuyên cần, Migration tối thiểu và phân quyền giảng viên.
+1. Theo lựa chọn của nhóm, Supabase chỉ được đọc. Schema còn thiếu SinhVien.khoa, CaHoc.phong_hoc và LopHoc_SinhVien. Đã chạy migration tối thiểu trong PostgreSQL QA tạm tại local với 10 sinh viên, 2 lớp, 4 ca.
+2. Khi cả hai lượt đã đóng, đủ hai mốc tính có mặt, thiếu một hoặc cả hai tính vắng. PyQt hiển thị kết quả tạm trước khi chốt. Backend khóa theo ca khi chốt và khóa lượt khi nhận diện để đồng bộ với thao tác đóng.
+3. Đã chạy PyQt ẩn qua HTTP FastAPI tới PostgreSQL, AI Core tắt. Cả 8 lượt có kiểm tra nhập trùng và gửi mã đồng thời với đóng lượt. Hàng chờ khớp với lịch sử. Cả 8 yêu cầu gửi sau khi đóng bị từ chối. Tổng 20 lượt sinh viên theo ca: 7 đủ hai mốc, 9 thiếu một mốc, 4 thiếu cả hai.
+4. Đã kiểm tra xuất CSV theo ca và theo lớp, có thống kê từng sinh viên trên các ca đã chốt. Hai lớp mẫu đạt 4/10 và 3/10 lượt có mặt. Đã dừng container QA tạm.
+5. Đã áp dụng attendance_by_code phiên bản 20261226031924 trên Supabase. Đã kiểm tra SinhVien.khoa, CaHoc.phong_hoc, hai khóa ngoại và tính duy nhất của cặp lớp–sinh viên. LopHoc_SinhVien bật RLS, không cấp quyền trực tiếp cho anon/authenticated. Snapshot mới ở FaceID-Database/schema_supabase_20261226.json. Giữ snapshot cũ ngày 25/11 để đối chiếu.
+6. FastAPI xác thực Bearer với Supabase Auth, giới hạn 10 API theo lớp, ghi UUID thực khi mở lượt. Do project chưa có bảng phân công, dùng app_metadata do quản trị viên cấp. PyQt đăng nhập và làm mới token. Xem docs/phan_quyen_giang_vien.md.
+7. Chạy .\.venv\Scripts\python.exe -m unittest discover -s tests -v với PostgreSQL QA Docker cô lập, đạt 9/9. Hai tài khoản giả lập, hai lớp, hai lượt mỗi lớp, chặn truy cập chéo. PyQt ẩn đăng nhập và tải lớp/ca với HTTP giả lập đạt. Đã dừng container QA.
+8. Supabase còn trống tài khoản, lớp và sinh viên. Chưa kiểm thử đăng nhập thật. Tiếp theo cần cấp tài khoản và lớp đúng môi trường, thử toàn tuyến, rà quyền API hồ sơ, ảnh và cảnh báo Security Advisor về RLS, vector và quyền gọi rls_auto_enable trước khi triển khai.
+9. FaceID-Client/camera_worker.py dùng Qt Multimedia cho DroidCam Video vì OpenCV 5.0.0 không mở được thiết bị qua chế độ tự động, DirectShow hoặc MSMF. Webcam khác tiếp tục dùng OpenCV. Đã thử mở, dừng và mở lại DroidCam thật ở 1280 × 720, nhận được hình chuyển động cả hai lần. API điểm danh được giả lập, chưa thử nhận diện với AI Core thật.
+10. FaceID-Client/main_window.py cho chọn camera cả khi tắt chế độ phát triển. Màn hình khởi động cho chọn Giảng viên hoặc Sinh viên. Giảng viên đăng nhập để quản lý ca, có thể đăng xuất và chọn lại vai trò. FaceID-Client/api_client.py xóa token trên máy khi đăng xuất. Nhánh Sinh viên hiện chỉ hướng dẫn điểm danh tại lớp, chưa hỗ trợ đăng nhập hay tự điểm danh.
+11. Đã kiểm tra giao diện PyQt với API giả lập, gồm chuyển vai trò, kiểm tra thông tin đăng nhập trống và xóa phiên khi đăng xuất. Lần chạy unittest cuối phiên đạt 8 bài, bỏ qua 1 bài tích hợp hai lớp vì chưa bật PostgreSQL QA. Bài này đã đạt ở lần chạy có Docker tại mục 7.
+
+Mục tiêu tiếp theo sau phiên 26/12/2026
+- Kiểm thử đăng nhập thật và phân quyền hai lớp trên môi trường được phép, sau đó kiểm tra luồng DroidCam → AI Core → Backend và đối chiếu kết quả hai lượt.
+- Thống nhất quy trình cấp tài khoản giảng viên và phạm vi quyền của sinh viên trước khi triển khai chức năng tự điểm danh.

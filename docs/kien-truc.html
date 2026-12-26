@@ -1,0 +1,52 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kiến trúc hệ thống điểm danh bằng khuôn mặt</title>
+<style>body{margin:0;background:#e8eef5}main{max-width:1280px;margin:3vh auto;overflow:auto}svg{display:block;width:100%;min-width:960px;background:#f4f7fb;font:16px Geist,"Segoe UI",sans-serif;fill:#1a2744}.tag{font:600 14px "Geist Mono",Consolas,monospace;letter-spacing:1px;fill:#1b4f9c}.name{font-weight:600;font-size:22px}.sub{fill:#3d4f72}.edge{font:600 13px "Geist Mono",Consolas,monospace;text-anchor:middle;fill:#3d4f72}@media print{main{margin:0}svg{min-width:0}}</style>
+<main><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" role="img" aria-labelledby="kien-truc-title kien-truc-desc">
+<title id="kien-truc-title">Kiến trúc hệ thống điểm danh bằng khuôn mặt</title>
+<desc id="kien-truc-desc">PyQt6 đăng nhập qua Supabase Auth và gửi ảnh đến FastAPI, nơi gọi InsightFace rồi truy vấn PostgreSQL để tìm sinh viên trong lớp và lưu kết quả sau xác nhận.</desc>
+<defs><marker id="tip" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L8 4L0 8Z" fill="#3d4f72"/></marker></defs>
+<text class="tag" x="48" y="48">FACE ID   /   KIẾN TRÚC HỆ THỐNG</text>
+<text class="tag" x="1232" y="48" text-anchor="end">HÌNH 01</text>
+<text x="48" y="104" font-size="40" font-weight="600">Điểm danh bằng khuôn mặt</text>
+<text x="48" y="140" class="sub">InsightFace trích xuất đặc trưng. PostgreSQL tìm sinh viên gần nhất trong lớp. Giảng viên xác nhận trước khi lưu kết quả.</text>
+<line x1="336" y1="276" x2="492" y2="276" stroke="#3d4f72" stroke-width="2" marker-end="url(#tip)" marker-start="url(#tip)"/>
+<rect x="358" y="244" width="112" height="24" fill="#f4f7fb"/><text class="edge" x="414" y="260">KHUNG HÌNH</text>
+<line x1="788" y1="276" x2="944" y2="276" stroke="#3d4f72" stroke-width="2" marker-end="url(#tip)" marker-start="url(#tip)"/>
+<rect x="810" y="244" width="112" height="24" fill="#f4f7fb"/><text class="edge" x="866" y="260">ẢNH / VECTOR</text>
+<line x1="192" y1="356" x2="192" y2="468" stroke="#3d4f72" stroke-width="2" marker-end="url(#tip)" marker-start="url(#tip)"/>
+<rect x="204" y="400" width="112" height="24" fill="#f4f7fb"/><text class="edge" x="260" y="416">ĐĂNG NHẬP</text>
+<line x1="640" y1="356" x2="640" y2="468" stroke="#3d4f72" stroke-width="2" marker-end="url(#tip)" marker-start="url(#tip)"/>
+<rect x="652" y="400" width="112" height="24" fill="#f4f7fb"/><text class="edge" x="708" y="416">TRUY VẤN</text>
+<rect x="48" y="196" width="288" height="160" rx="12" stroke="#b7c3d4" stroke-width="1" fill="#f4f7fb"/>
+<text class="tag" x="68" y="228">PYQT6</text>
+<text class="name" x="68" y="268">Máy điểm danh</text>
+<text class="sub" x="68" y="304">Nhận ảnh từ camera</text>
+<text class="sub" x="68" y="328">Hiển thị hàng chờ để duyệt</text>
+<rect x="492" y="196" width="296" height="160" rx="12" stroke="#1b4f9c" stroke-width="2" fill="rgba(27,79,156,0.08)"/>
+<text class="tag" x="512" y="228">FASTAPI  /  8000</text>
+<text class="name" x="512" y="268">API điểm danh</text>
+<text class="sub" x="512" y="304">Kiểm tra đợt điểm danh</text>
+<text class="sub" x="512" y="328">Lọc kết quả theo ngưỡng</text>
+<rect x="944" y="196" width="288" height="160" rx="12" stroke="#b7c3d4" stroke-width="1" fill="#f4f7fb"/>
+<text class="tag" x="964" y="228">INSIGHTFACE  /  8001</text>
+<text class="name" x="964" y="268">Dịch vụ AI</text>
+<text class="sub" x="964" y="304">Phát hiện khuôn mặt</text>
+<text class="sub" x="964" y="328">Trả về vector 512 chiều</text>
+<rect x="48" y="468" width="288" height="160" rx="12" stroke="#b7c3d4" stroke-width="1" fill="#f4f7fb"/>
+<text class="tag" x="68" y="500">SUPABASE AUTH</text>
+<text class="name" x="68" y="540">Xác thực giảng viên</text>
+<text class="sub" x="68" y="576">Cấp và làm mới mã truy cập</text>
+<text class="sub" x="68" y="600">cho ứng dụng PyQt6</text>
+<rect x="492" y="468" width="296" height="160" rx="12" stroke="#b7c3d4" stroke-width="1" fill="#e8eef5"/>
+<text class="tag" x="512" y="500">POSTGRESQL  /  PGVECTOR</text>
+<text class="name" x="512" y="540">Dữ liệu điểm danh</text>
+<text class="sub" x="512" y="576">So khớp vector theo lớp</text>
+<text class="sub" x="512" y="600">Lưu hàng chờ và lịch sử</text>
+<path d="M944 468H1232" stroke="#1b4f9c" stroke-width="2"/>
+<text class="tag" x="944" y="500">GIỚI HẠN HIỆN TẠI</text>
+<text class="sub" x="944" y="540">Trong luồng xử lý ảnh này,</text>
+<text class="sub" x="944" y="566">chưa thấy bước kiểm tra người</text>
+<text class="sub" x="944" y="592">thật để loại ảnh hoặc video giả.</text>
+<path d="M48 660H1232" stroke="#b7c3d4"/>
+<text class="sub" x="48" y="692">Mũi tên hai chiều biểu thị yêu cầu và phản hồi.</text>
+<text class="sub" x="1232" y="692" text-anchor="end">Chế độ trực tuyến · Cổng mặc định</text>
+</svg></main></html>

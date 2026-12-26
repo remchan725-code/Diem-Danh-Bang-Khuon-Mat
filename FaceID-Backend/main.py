@@ -1,3 +1,4 @@
+from contextlib import closing
 import base64
 import os
 import uuid
@@ -13,6 +14,7 @@ from psycopg2 import errors as pg_errors
 import ai_core_client
 import crypto_utils
 from db import get_connection
+from teacher_auth import TeacherDep
  
 app = FastAPI(title="He thong diem danh - Backend API")
 
@@ -221,7 +223,7 @@ async def nop_yeu_cau_khuon_mat(
 
 
 @app.get("/api/v1/sinh-vien/tra-cuu/{ma_sv}")
-def tra_cuu_lop_va_ca_theo_ma_sv(ma_sv: str):
+def tra_cuu_lop_va_ca_theo_ma_sv(ma_sv: str, teacher: TeacherDep):
     """Gọi 1 mã sinh viên -> trả về hồ sơ, danh sách lớp học phần (LopHoc_SinhVien) và ca học."""
     conn = get_connection()
     try:
@@ -245,14 +247,16 @@ def tra_cuu_lop_va_ca_theo_ma_sv(ma_sv: str):
             SELECT DISTINCT l.id, l.ten_lop
             FROM LopHoc l
             LEFT JOIN LopHoc_SinhVien ls ON ls.lop_id = l.id AND ls.sinh_vien_id = %s
-            WHERE ls.sinh_vien_id IS NOT NULL OR l.id = %s
+            WHERE (ls.sinh_vien_id IS NOT NULL OR l.id = %s) AND l.id = ANY(%s)
             ORDER BY l.ten_lop
             """,
-            (sv_id, sv[3]),
+            (sv_id, sv[3], list(teacher.classes)),
         )
         cac_lop = [{"id": r[0], "ten_lop": r[1]} for r in cur.fetchall()]
         lop_ids = [lop["id"] for lop in cac_lop]
 
+        if not lop_ids:
+            raise HTTPException(404, f"Không tìm thấy sinh viên có mã '{ma_sv.strip()}'")
         cac_ca = []
         if lop_ids:
             cur.execute(
@@ -290,7 +294,7 @@ def tra_cuu_lop_va_ca_theo_ma_sv(ma_sv: str):
                 "id": sv_id,
                 "ma_sv": sv[1],
                 "ho_ten": sv[2],
-                "lop_hanh_chinh_id": sv[3],
+                "lop_hanh_chinh_id": sv[3] if sv[3] in lop_ids else None,
                 "khoa": sv[4],
                 "co_vector_khuon_mat": bool(sv[5]),
             },
@@ -371,13 +375,14 @@ class DiemDanhMaSVRequest(BaseModel):
 
 
 @app.post("/api/v1/diem-danh/ma-sv")
-def diem_danh_ma_sv(payload: DiemDanhMaSVRequest):
+def diem_danh_ma_sv(payload: DiemDanhMaSVRequest, teacher: TeacherDep):
     ma_sv = payload.ma_sv.strip()
     if not ma_sv:
         raise HTTPException(422, "Vui lòng nhập mã sinh viên")
     conn = get_connection()
     try:
         with conn, conn.cursor() as cur:
+            teacher.require_session(cur, payload.ca_hoc_id)
             cur.execute(
                 """SELECT d.id, c.lop_id FROM DotDiemDanh d
                    JOIN CaHoc c ON c.id = d.ca_hoc_id
@@ -408,7 +413,10 @@ def diem_danh_ma_sv(payload: DiemDanhMaSVRequest):
 
 
 @app.post("/api/v1/diem-danh")
-def diem_danh(payload: DiemDanhRequest):
+def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
+    # Từ chối trước khi gửi ảnh và kiểm tra lại nếu ca đổi lớp trong lúc AI chạy.
+    with closing(get_connection()) as check, check.cursor() as cur:
+        teacher.require_session(cur, payload.ca_hoc_id)
     ket_qua = []
     try:
         faces = ai_core_client.process_frame(payload.frame_base64)
@@ -425,9 +433,10 @@ def diem_danh(payload: DiemDanhRequest):
     conn = get_connection()
     try:
         cur = conn.cursor()
+        teacher.require_session(cur, payload.ca_hoc_id)
 
         cur.execute(
-            "SELECT id FROM DotDiemDanh WHERE ca_hoc_id = %s AND loai = %s AND trang_thai = 'mo'",
+            "SELECT id FROM DotDiemDanh WHERE ca_hoc_id = %s AND loai = %s AND trang_thai = 'mo' FOR SHARE",
             (payload.ca_hoc_id, payload.loai_dot),
         )
         dot_row = cur.fetchone()
@@ -579,13 +588,11 @@ def diem_danh(payload: DiemDanhRequest):
 
 
 @app.post("/api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh/{loai}/mo")
-def mo_dot_diem_danh(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"], giang_vien_id: str | None = None):
+def mo_dot_diem_danh(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"], teacher: TeacherDep):
     conn = get_connection()
     try:
         cur = conn.cursor()
-        cur.execute("SELECT id FROM CaHoc WHERE id = %s", (ca_hoc_id,))
-        if cur.fetchone() is None:
-            raise HTTPException(404, "Không tìm thấy ca học")
+        teacher.require_session(cur, ca_hoc_id, exclusive=True)
         cur.execute(
             """INSERT INTO DotDiemDanh (ca_hoc_id, loai, trang_thai, mo_luc, giang_vien_id)
                VALUES (%s, %s, 'mo', CURRENT_TIMESTAMP, %s)
@@ -594,7 +601,7 @@ def mo_dot_diem_danh(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"], giang
                    giang_vien_id = EXCLUDED.giang_vien_id
                WHERE DotDiemDanh.trang_thai = 'dong'
                RETURNING id""",
-            (ca_hoc_id, loai, giang_vien_id),
+            (ca_hoc_id, loai, teacher.uid),
         )
         row = cur.fetchone()
         if row is None:
@@ -609,10 +616,11 @@ def mo_dot_diem_danh(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"], giang
 
 
 @app.get("/api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh/{loai}/hang-cho")
-def lay_hang_cho(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"]):
+def lay_hang_cho(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"], teacher: TeacherDep):
     conn = get_connection()
     try:
         cur = conn.cursor()
+        teacher.require_session(cur, ca_hoc_id)
         cur.execute(
             """SELECT h.id, s.id, s.ma_sv, s.ho_ten, h.queued_at, h.trang_thai
                FROM HangChoDiemDanh h
@@ -629,10 +637,12 @@ def lay_hang_cho(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"]):
 
 
 @app.post("/api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh/{loai}/xac-nhan")
-def xac_nhan_dot_diem_danh(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"]):
+def xac_nhan_dot_diem_danh(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"], teacher: TeacherDep):
     conn = get_connection()
     try:
         cur = conn.cursor()
+        # Serialize both rounds so concurrent confirmations cannot miss finalization.
+        lop_id = teacher.require_session(cur, ca_hoc_id, exclusive=True)
         cur.execute(
             "SELECT id FROM DotDiemDanh WHERE ca_hoc_id = %s AND loai = %s AND trang_thai = 'mo' FOR UPDATE",
             (ca_hoc_id, loai),
@@ -662,6 +672,17 @@ def xac_nhan_dot_diem_danh(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"])
                 (ca_hoc_id, sinh_vien_id, loai == "dau_gio", loai, loai == "cuoi_gio", loai),
             )
         cur.execute("UPDATE DotDiemDanh SET trang_thai = 'dong', dong_luc = CURRENT_TIMESTAMP WHERE id = %s", (dot_id,))
+        if da_chot_ca(cur, ca_hoc_id):
+            cur.execute(
+                """INSERT INTO LichSuDiemDanh (ca_hoc_id, sinh_vien_id, trang_thai, thoi_gian)
+                   SELECT %s, s.id, 'vang', NULL FROM SinhVien s
+                   WHERE s.lop_id = %s OR EXISTS (
+                       SELECT 1 FROM LopHoc_SinhVien ls
+                       WHERE ls.sinh_vien_id = s.id AND ls.lop_id = %s)
+                   ON CONFLICT (ca_hoc_id, sinh_vien_id) DO UPDATE SET
+                       trang_thai = CASE WHEN LichSuDiemDanh.dau_gio AND LichSuDiemDanh.cuoi_gio
+                                         THEN 'co_mat' ELSE 'vang' END,
+                       is_synced = FALSE""", (ca_hoc_id, lop_id, lop_id))
         conn.commit()
         return {"ca_hoc_id": ca_hoc_id, "loai": loai, "xac_nhan": len(sinh_vien_ids), "trang_thai": "dong"}
     except Exception:
@@ -670,18 +691,19 @@ def xac_nhan_dot_diem_danh(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"])
     finally:
         conn.close()
 @app.get("/api/v1/lop-hoc")
-def danh_sach_lop_hoc():
+def danh_sach_lop_hoc(teacher: TeacherDep):
     """Cho UI đổ vào dropdown chọn lớp ở màn hình 'Bắt đầu ca'."""
     conn = get_connection()
     try:
         cur = conn.cursor()
-        cur.execute("SELECT id, ten_lop FROM LopHoc ORDER BY ten_lop")
+        cur.execute("SELECT id, ten_lop FROM LopHoc WHERE id = ANY(%s) ORDER BY ten_lop", (list(teacher.classes),))
         return [{"id": r[0], "ten_lop": r[1]} for r in cur.fetchall()]
     finally:
         conn.close()
 @app.get("/api/v1/ca-hoc")
-def danh_sach_ca_hoc(lop_id: int):
+def danh_sach_ca_hoc(lop_id: int, teacher: TeacherDep):
     """Cho UI đổ vào dropdown chọn ca học, sau khi đã chọn lớp ở trên."""
+    teacher.require_class(lop_id)
     conn = get_connection()
     try:
         cur = conn.cursor()
@@ -700,16 +722,51 @@ def danh_sach_ca_hoc(lop_id: int):
         ]
     finally:
         conn.close()
+def da_chot_ca(cur, ca_hoc_id: int) -> bool:
+    cur.execute("""SELECT count(*) = 2 FROM DotDiemDanh
+                   WHERE ca_hoc_id = %s AND trang_thai = 'dong' AND dong_luc IS NOT NULL""",
+                (ca_hoc_id,))
+    return cur.fetchone()[0]
+
+
+@app.get("/api/v1/lop-hoc/{lop_id}/chuyen-can")
+def chuyen_can(lop_id: int, teacher: TeacherDep):
+    teacher.require_class(lop_id)
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """WITH ca_da_chot AS (
+                       SELECT c.id FROM CaHoc c JOIN DotDiemDanh d ON d.ca_hoc_id = c.id
+                       WHERE c.lop_id = %s AND d.trang_thai = 'dong' AND d.dong_luc IS NOT NULL
+                       GROUP BY c.id HAVING count(*) = 2
+                   )
+                   SELECT s.ma_sv, s.ho_ten, count(*),
+                          count(*) FILTER (WHERE h.trang_thai = 'co_mat'),
+                          count(*) FILTER (WHERE h.trang_thai = 'tre'),
+                          count(*) FILTER (WHERE h.trang_thai = 'vang')
+                   FROM ca_da_chot c JOIN LichSuDiemDanh h ON h.ca_hoc_id = c.id
+                   JOIN SinhVien s ON s.id = h.sinh_vien_id
+                   GROUP BY s.id ORDER BY s.ma_sv""", (lop_id,))
+            return [{"ma_sv": ma, "ho_ten": ten, "tong": tong, "co_mat": co_mat,
+                     "tre": tre, "vang": vang, "ty_le": round(100 * (tong - vang) / tong, 2)}
+                    for ma, ten, tong, co_mat, tre, vang in cur.fetchall()]
+    finally:
+        conn.close()
+
+
 @app.get("/api/v1/diem-danh/{ca_hoc_id}")
-def ket_qua_diem_danh(ca_hoc_id: int):
+def ket_qua_diem_danh(ca_hoc_id: int, teacher: TeacherDep):
     """Cho màn hình 'Tổng kết' — danh sách đã điểm danh trong 1 ca cụ thể."""
     conn = get_connection()
     try:
         cur = conn.cursor()
+        teacher.require_session(cur, ca_hoc_id)
+        chot = da_chot_ca(cur, ca_hoc_id)
         cur.execute(
             """
             SELECT SinhVien.ma_sv, SinhVien.ho_ten, LichSuDiemDanh.trang_thai,
-                   LichSuDiemDanh.thoi_gian
+                   LichSuDiemDanh.thoi_gian, dau_gio, cuoi_gio
             FROM LichSuDiemDanh
             JOIN SinhVien ON LichSuDiemDanh.sinh_vien_id = SinhVien.id
             WHERE LichSuDiemDanh.ca_hoc_id = %s
@@ -718,10 +775,13 @@ def ket_qua_diem_danh(ca_hoc_id: int):
             (ca_hoc_id,),
         )
         danh_sach = [
-            {"ma_sv": r[0], "ho_ten": r[1], "trang_thai": r[2], "thoi_gian": str(r[3])}
+            {"ma_sv": r[0], "ho_ten": r[1],
+             "trang_thai": r[2] if chot or not (r[4] or r[5]) else "cho_chot",
+             "thoi_gian": str(r[3]) if r[3] else None, "dau_gio": r[4], "cuoi_gio": r[5]}
             for r in cur.fetchall()
         ]
-        return {"ca_hoc_id": ca_hoc_id, "so_luong": len(danh_sach), "danh_sach": danh_sach}
+        return {"ca_hoc_id": ca_hoc_id, "da_chot": chot,
+                "so_luong": len(danh_sach), "danh_sach": danh_sach}
     finally:
         conn.close()
 
