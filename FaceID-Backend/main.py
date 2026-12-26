@@ -518,18 +518,21 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
                 continue
 
             # Recognition only queues a candidate; the instructor confirms the round.
-            cur.execute("SAVEPOINT sp_diem_danh") 
+            cur.execute("SAVEPOINT sp_diem_danh")
             try:
                 cur.execute(
                     """
                     INSERT INTO HangChoDiemDanh (dot_diem_danh_id, sinh_vien_id, request_id)
                     VALUES (%s, %s, %s)
-                    ON CONFLICT (dot_diem_danh_id, sinh_vien_id) DO NOTHING
+                    ON CONFLICT (dot_diem_danh_id, sinh_vien_id) DO NOTHING RETURNING id
                     """,
                     (dot_diem_danh_id, sinh_vien_id, str(uuid.uuid4())),
                 )
+                created = cur.fetchone() is not None
+                cur.execute("RELEASE SAVEPOINT sp_diem_danh")
             except pg_errors.ForeignKeyViolation:
-                cur.execute("ROLLBACK TO SAVEPOINT sp_diem_danh")   # chỉ hủy việc insert vừa lỗi
+                cur.execute("ROLLBACK TO SAVEPOINT sp_diem_danh")
+                cur.execute("RELEASE SAVEPOINT sp_diem_danh")
                 ghi_audit_log(cur, payload.ca_hoc_id, None, "loi_tham_chieu_db", None)
                 # sinh_vien_id hoặc ca_hoc_id không tồn tại
                 ket_qua.append({
@@ -540,23 +543,11 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
                     "loi": f"sinh_vien_id={sinh_vien_id} hoac ca_hoc_id={payload.ca_hoc_id} khong hop le",
                 })
                 continue
-            except pg_errors.UniqueViolation:
-                # Student already has a queue entry for this round.
-                cur.execute("ROLLBACK TO SAVEPOINT sp_diem_danh")
-                ghi_audit_log(cur, payload.ca_hoc_id, sinh_vien_id, "da_diem_danh_roi", None)
-                ket_qua.append({
-                    "nhan_dien": True,
-                    "ket_qua": "da_vao_hang_cho",
-                    "sinh_vien_id": sinh_vien_id,
-                    "ho_ten": ho_ten,
-                    "khoang_cach": round(float(khoang_cach), 4),
-                    "bbox": face["bbox"],
-                })
-                continue
+            # Quét lại không đồng nghĩa với việc giảng viên đã chốt lượt.
             ghi_audit_log(cur, payload.ca_hoc_id, sinh_vien_id, "cho_xac_nhan", khoang_cach)
             ket_qua.append({
                 "nhan_dien": True,
-                "ket_qua": "cho_giang_vien_xac_nhan",
+                "ket_qua": "cho_giang_vien_xac_nhan" if created else "da_vao_hang_cho",
                 "sinh_vien_id": sinh_vien_id,
                 "ho_ten": ho_ten,
                 "khoang_cach": round(float(khoang_cach), 4),

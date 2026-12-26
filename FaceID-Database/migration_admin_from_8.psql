@@ -1,0 +1,90 @@
+-- Chạy bằng psql -X -f trên nền 8 bảng, hoặc chạy lại trọn bộ này.
+\set ON_ERROR_STOP on
+BEGIN;
+SET LOCAL search_path = public, extensions;
+SET LOCAL lock_timeout = '5s';
+
+CREATE TABLE IF NOT EXISTS NguoiDungHeThong (
+    user_id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+    email text NOT NULL UNIQUE,
+    ho_ten text NOT NULL,
+    vai_tro text NOT NULL CHECK (vai_tro IN ('dev_admin', 'giang_vien', 'sinh_vien')),
+    is_active boolean NOT NULL DEFAULT true,
+    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at timestamptz DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS PhanCongGiangVien (
+    id serial PRIMARY KEY,
+    giang_vien_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    lop_id int NOT NULL REFERENCES LopHoc(id) ON DELETE RESTRICT,
+    ngay_phan_cong timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    nguoi_phan_cong uuid REFERENCES auth.users(id),
+    CONSTRAINT uq_giang_vien_lop UNIQUE (giang_vien_id, lop_id)
+);
+CREATE INDEX IF NOT EXISTS idx_phancong_lop ON PhanCongGiangVien(lop_id);
+CREATE TABLE IF NOT EXISTS NhatKyQuanTri (
+    id serial PRIMARY KEY,
+    nguoi_thuc_hien uuid NOT NULL REFERENCES auth.users(id),
+    hanh_dong text NOT NULL,
+    doi_tuong text NOT NULL,
+    doi_tuong_id text,
+    ly_do text,
+    thong_tin_thay_doi jsonb,
+    thoi_gian timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS CauHinhQuyenGiangVien (
+    id int PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    cho_phep_doi_ca boolean NOT NULL DEFAULT false,
+    cho_phep_chinh_sua_diem_danh boolean NOT NULL DEFAULT false,
+    updated_by uuid REFERENCES auth.users(id),
+    updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+INSERT INTO CauHinhQuyenGiangVien DEFAULT VALUES ON CONFLICT (id) DO NOTHING;
+
+\ir migration_2026_11_25_phase1_sync.sql
+
+-- Các policy nền mà script 25/11 giả định đã tồn tại.
+DO $$
+DECLARE t text;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['nguoidunghethong','phanconggiangvien','lophoc','cahoc',
+                             'sinhvien','lichsudiemdanh','cauhinhquyengiangvien']
+    LOOP
+        EXECUTE format('DROP POLICY IF EXISTS admin_access ON public.%I', t);
+        EXECUTE format('CREATE POLICY admin_access ON public.%I FOR ALL TO authenticated
+                        USING (public.is_dev_admin()) WITH CHECK (public.is_dev_admin())', t);
+    END LOOP;
+END $$;
+DROP POLICY IF EXISTS users_read_self ON NguoiDungHeThong;
+CREATE POLICY users_read_self ON NguoiDungHeThong FOR SELECT TO authenticated
+    USING (user_id = auth.uid() AND is_active);
+DROP POLICY IF EXISTS giang_vien_select_own_phancong ON PhanCongGiangVien;
+CREATE POLICY giang_vien_select_own_phancong ON PhanCongGiangVien FOR SELECT TO authenticated
+    USING (giang_vien_id = auth.uid() AND current_user_role() = 'giang_vien');
+DROP POLICY IF EXISTS giang_vien_select_lophoc ON LopHoc;
+CREATE POLICY giang_vien_select_lophoc ON LopHoc FOR SELECT TO authenticated
+    USING (giang_vien_co_lop(id));
+DROP POLICY IF EXISTS giang_vien_select_cahoc ON CaHoc;
+CREATE POLICY giang_vien_select_cahoc ON CaHoc FOR SELECT TO authenticated
+    USING (giang_vien_co_lop(lop_id));
+DROP POLICY IF EXISTS giang_vien_select_diemdanh ON LichSuDiemDanh;
+CREATE POLICY giang_vien_select_diemdanh ON LichSuDiemDanh FOR SELECT TO authenticated
+    USING (EXISTS (SELECT 1 FROM CaHoc c WHERE c.id = ca_hoc_id AND giang_vien_co_lop(c.lop_id)));
+DROP POLICY IF EXISTS giang_vien_read_cauhinh ON CauHinhQuyenGiangVien;
+CREATE POLICY giang_vien_read_cauhinh ON CauHinhQuyenGiangVien FOR SELECT TO authenticated
+    USING (current_user_role() = 'giang_vien');
+DROP POLICY IF EXISTS admin_read_audit ON NhatKyQuanTri;
+CREATE POLICY admin_read_audit ON NhatKyQuanTri FOR SELECT TO authenticated USING (is_dev_admin());
+DROP POLICY IF EXISTS admin_read_auth_log ON NhatKyXacThuc;
+CREATE POLICY admin_read_auth_log ON NhatKyXacThuc FOR SELECT TO authenticated USING (is_dev_admin());
+-- Chỉ RPC và máy chủ ghi nhật ký quản trị.
+REVOKE INSERT ON NhatKyQuanTri FROM authenticated;
+REVOKE EXECUTE ON FUNCTION current_user_role(), is_dev_admin(), giang_vien_co_lop(int),
+    current_sinh_vien_id(), sinh_vien_thuoc_lop(int), giang_vien_phu_trach_sinh_vien(int),
+    sinh_vien_co_vector(int), yeu_cau_co_vector(int), rpc_duyet_yeu_cau_khuon_mat(int,text,text)
+    FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION current_user_role(), is_dev_admin(), giang_vien_co_lop(int),
+    current_sinh_vien_id(), sinh_vien_thuoc_lop(int), giang_vien_phu_trach_sinh_vien(int)
+    TO authenticated;
+\ir admin_functions.sql
+COMMIT;

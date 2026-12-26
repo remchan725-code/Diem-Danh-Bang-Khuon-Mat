@@ -1,0 +1,111 @@
+-- Dùng sau fixture của admin_migration.psql. Mọi thay đổi dữ liệu được rollback.
+\set ON_ERROR_STOP on
+BEGIN;
+SET LOCAL plpgsql.check_asserts = on;
+CREATE FUNCTION pg_temp.expect_error(stmt text, expected text)
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    EXECUTE stmt;
+    RAISE EXCEPTION 'Expected SQLSTATE % for %', expected, stmt;
+EXCEPTION WHEN OTHERS THEN
+    IF SQLSTATE <> expected THEN RAISE; END IF;
+END $$;
+DO $$
+BEGIN
+    ASSERT NOT has_function_privilege('anon','public.rpc_doi_ca_hoc(integer,date,time,time,text)','execute');
+    ASSERT NOT has_function_privilege('anon','public.rpc_dieu_chinh_diem_danh(integer,text,text)','execute');
+    ASSERT NOT has_function_privilege('anon','public.sync_auth_user_email()','execute');
+    ASSERT NOT has_function_privilege('authenticated','public.prevent_role_escalation()','execute');
+    ASSERT NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='auth.users'::regclass AND NOT tgisinternal);
+END $$;
+UPDATE auth.users SET email = 'qa' || right(id::text,1) || '@example.invalid',
+    email_confirmed_at = CASE WHEN right(id::text,1)='1' THEN now() END;
+INSERT INTO public.lichsudiemdanh(id,ca_hoc_id,sinh_vien_id,trang_thai,dau_gio,cuoi_gio,is_synced)
+SELECT 100+lop_id,id,lop_id,'co_mat',true,true,true FROM public.cahoc;
+INSERT INTO public.cahoc(id,lop_id,ngay,gio_bat_dau)
+VALUES (201,1,CURRENT_DATE+1,'08:00'),(202,2,CURRENT_DATE+1,'08:00');
+SET LOCAL ROLE authenticated;
+DO $$
+DECLARE
+    result jsonb;
+    move_sql text := 'SELECT rpc_doi_ca_hoc(201,CURRENT_DATE+2,''09:00'',''10:00'',''Lịch mới'')';
+    edit_sql text := 'SELECT rpc_dieu_chinh_diem_danh(101,''tre'',''Đến trễ'')';
+BEGIN
+    FOR i IN 1..4 LOOP
+        CONTINUE WHEN i=3;
+        PERFORM set_config('request.jwt.claim.sub',lpad(i::text,32,'0'),true);
+        PERFORM pg_temp.expect_error(move_sql,'42501');
+        PERFORM pg_temp.expect_error(edit_sql,'42501');
+    END LOOP;
+    PERFORM set_config('request.jwt.claim.sub',lpad('1',32,'0'),true);
+    ASSERT pg_get_function_result('public.sync_auth_user_email()'::regprocedure) = 'boolean';
+    ASSERT sync_auth_user_email();
+    ASSERT NOT sync_auth_user_email();
+    ASSERT (SELECT email FROM nguoidunghethong WHERE user_id=auth.uid())='qa1@example.invalid';
+    PERFORM set_config('request.jwt.claim.sub',lpad('2',32,'0'),true);
+    ASSERT NOT sync_auth_user_email();
+    PERFORM set_config('request.jwt.claim.sub',lpad('3',32,'0'),true);
+    ASSERT rpc_doi_ca_hoc(202,CURRENT_DATE+3,'09:00','10:00','Quản trị dời lịch')->>'changed'='true';
+    PERFORM pg_temp.expect_error('UPDATE nguoidunghethong SET vai_tro=''sinh_vien'' WHERE user_id=auth.uid()','42501');
+    PERFORM pg_temp.expect_error('UPDATE nguoidunghethong SET user_id=lpad(''9'',32,''0'')::uuid','42501');
+    UPDATE cauhinhquyengiangvien SET cho_phep_doi_ca=true;
+    PERFORM set_config('request.jwt.claim.sub',lpad('1',32,'0'),true);
+    PERFORM pg_temp.expect_error(edit_sql,'42501');
+    PERFORM pg_temp.expect_error('SELECT rpc_doi_ca_hoc(201,CURRENT_DATE,''11:00'',''10:00'',''QA'')','22023');
+    PERFORM pg_temp.expect_error('SELECT rpc_doi_ca_hoc(201,CURRENT_DATE,''09:00'',''10:00'',NULL)','22023');
+    PERFORM pg_temp.expect_error('SELECT rpc_doi_ca_hoc(201,CURRENT_DATE,''08:00'',''09:00'',''QA'')','23505');
+    EXECUTE move_sql INTO result;
+    ASSERT result = '{"id":201,"changed":true}'::jsonb;
+    ASSERT (SELECT ngay FROM cahoc WHERE id=201)=CURRENT_DATE+2;
+    ASSERT rpc_doi_ca_hoc(201,CURRENT_DATE+2,'09:00','10:00','QA')
+        = '{"id":201,"changed":false}'::jsonb;
+    PERFORM set_config('request.jwt.claim.sub',lpad('3',32,'0'),true);
+    UPDATE cauhinhquyengiangvien SET cho_phep_chinh_sua_diem_danh=true;
+    PERFORM set_config('request.jwt.claim.sub',lpad('1',32,'0'),true);
+    PERFORM pg_temp.expect_error(edit_sql,'22023');
+    PERFORM pg_temp.expect_error('SELECT rpc_doi_ca_hoc(202,CURRENT_DATE,''09:00'',''10:00'',''QA'')','42501');
+    PERFORM pg_temp.expect_error('SELECT rpc_dieu_chinh_diem_danh(102,''vang'',''QA'')','42501');
+    PERFORM set_config('request.jwt.claim.sub',lpad('3',32,'0'),true);
+    UPDATE nguoidunghethong SET is_active=false WHERE user_id=lpad('2',32,'0')::uuid;
+    PERFORM set_config('request.jwt.claim.sub',lpad('2',32,'0'),true);
+    PERFORM pg_temp.expect_error('SELECT rpc_doi_ca_hoc(202,CURRENT_DATE,''09:00'',''10:00'',''QA'')','42501');
+    PERFORM pg_temp.expect_error('SELECT rpc_dieu_chinh_diem_danh(102,''vang'',''QA'')','42501');
+    PERFORM set_config('request.jwt.claim.sub',lpad('1',32,'0'),true);
+END $$;
+RESET ROLE;
+INSERT INTO dotdiemdanh(ca_hoc_id,loai,trang_thai,dong_luc)
+SELECT id,loai,'dong',now() FROM cahoc CROSS JOIN (VALUES ('dau_gio'),('cuoi_gio')) d(loai)
+WHERE id < 200;
+INSERT INTO dotdiemdanh(ca_hoc_id,loai,trang_thai) VALUES(201,'dau_gio','mo');
+SET LOCAL ROLE authenticated;
+DO $$
+BEGIN
+    PERFORM pg_temp.expect_error('SELECT rpc_doi_ca_hoc(201,CURRENT_DATE,''09:00'',''10:00'',''QA'')','22023');
+    PERFORM pg_temp.expect_error('SELECT rpc_dieu_chinh_diem_danh(101,''tre'',''   '')','22023');
+    PERFORM pg_temp.expect_error('SELECT rpc_dieu_chinh_diem_danh(101,''invalid'',''QA'')','22023');
+    ASSERT rpc_dieu_chinh_diem_danh(101,'tre','Đến trễ')
+        = '{"id":101,"changed":true}'::jsonb;
+    ASSERT rpc_dieu_chinh_diem_danh(101,'tre','Đến trễ')
+        = '{"id":101,"changed":false}'::jsonb;
+    ASSERT (SELECT dau_gio AND cuoi_gio AND NOT is_synced FROM lichsudiemdanh WHERE id=101);
+    PERFORM set_config('request.jwt.claim.sub',lpad('3',32,'0'),true);
+    ASSERT rpc_dieu_chinh_diem_danh(102,'vang','Quản trị xác minh')->>'changed'='true';
+    PERFORM set_config('request.jwt.claim.sub',lpad('1',32,'0'),true);
+END $$;
+RESET ROLE;
+DO $$
+BEGIN
+    ASSERT (SELECT count(*) FROM nhatkyquantri WHERE nguoi_thuc_hien=auth.uid()
+            AND ly_do IS NOT NULL AND thong_tin_thay_doi ?& ARRAY['truoc','sau'])=2;
+END $$;
+-- Ép lỗi ghi audit để kiểm tra tính nguyên tử.
+ALTER TABLE nhatkyquantri ADD CONSTRAINT qa_fail CHECK (false) NOT VALID;
+SET LOCAL ROLE authenticated;
+SELECT pg_temp.expect_error('SELECT rpc_dieu_chinh_diem_danh(101,''vang'',''QA'')','23514');
+RESET ROLE;
+DO $$ BEGIN ASSERT (SELECT trang_thai FROM lichsudiemdanh WHERE id=101)='tre'; END $$;
+UPDATE lichsudiemdanh SET trang_thai='vang', cuoi_gio=false WHERE id=101;
+SET LOCAL ROLE authenticated;
+SELECT pg_temp.expect_error('SELECT rpc_dieu_chinh_diem_danh(101,''co_mat'',''QA'')','22023');
+ROLLBACK;
+SELECT 'Four admin functions passed' AS result;

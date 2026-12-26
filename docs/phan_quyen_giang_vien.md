@@ -8,18 +8,14 @@
 2. Chỉ Backend cần `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`
    và `FERNET_KEY`. Kiểm tra DB và Auth thuộc cùng môi trường vì ID lớp là số
    và có thể trùng giữa các database. Backend cần quyền SQL trên bảng nghiệp vụ.
-3. Quản trị viên tạo tài khoản email/mật khẩu trên Supabase Auth. Qua Admin API
-   phía server, cập nhật **app_metadata** của đúng UUID, giữ các trường cũ.
-   Ví dụ cho giảng viên phụ trách lớp có ID 12 và 18
-
-   ```json
-   {"vai_tro":"giang_vien","is_active":true,"lop_ids":[12,18]}
-   ```
-
-   Thay các số bằng ID thật trong LopHoc. Thu hồi lớp bằng cách bỏ ID hoặc
-   khóa quyền giảng viên bằng `is_active=false`. Backend gọi Auth mỗi yêu cầu
-   nên áp dụng thay đổi ở lần kiểm tra tiếp theo. Không dùng user_metadata.
-   Phân công này chưa đồng bộ với PhanCongGiangVien trong schema quản trị 25/11.
+3. Chỉ đưa Backend mới vào sử dụng khi đã có hai bảng quản trị. Supabase
+   Auth xác minh UUID. Tạo bản ghi NguoiDungHeThong cùng UUID, email, họ tên,
+   vai_tro = 'giang_vien', is_active = true. Mỗi lớp cần một bản ghi
+   PhanCongGiangVien với giang_vien_id bằng UUID đó và lop_id là ID lớp.
+   Quản trị viên xóa phân công hoặc khóa tài khoản để thu hồi quyền.
+   Backend đọc lại quyền mỗi yêu cầu và kiểm tra lại khi khóa ca.
+   app_metadata và user_metadata không cấp quyền. Thiếu bảng trả 503.
+   Tài khoản cũ cần được đối chiếu và cấp phân công trước khi chuyển phiên bản.
 4. Chạy Backend và PyQt với `APP_MOCK=false`. Client dùng `BACKEND_API_BASE_URL`
    mặc định http://127.0.0.1:8000, dùng HTTPS khi truy cập từ máy khác.
    Đăng nhập trước khi chọn lớp. Token chỉ ở RAM, tự làm mới trước khi hết hạn.
@@ -37,3 +33,69 @@ Chạy `python -m unittest discover -s tests -v`. Để chạy cả test hai l�
 PostgreSQL QA riêng ở 127.0.0.1 đã cài extension vector trong DB postgres,
 đặt `FACEID_QA_PORT` và `FACEID_QA_PASSWORD` cho user postgres. Test tạo
 schema ngẫu nhiên rồi dọn riêng schema đó. Auth và nhận diện được giả lập.
+
+## Migration và kiểm thử local
+
+Bản thử nghiệm `FaceID-Database/migration_admin_from_8.psql` dành cho nền
+8 bảng có Supabase Auth. Dùng psql với tùy chọn -X -f vì có lệnh bao gồm file
+SQL ngày 25/11. Script tạo bốn bảng nền rồi áp dụng migration cũ và các
+policy bổ sung trong một giao dịch. Chỉ PostgreSQL thay đổi. SQLite không
+quyết định quyền của giảng viên.
+
+Chạy test từ thư mục gốc bằng psql đã kết nối đến container pgvector mới,
+cô lập, có database trống tên faceid_admin_qa và chưa có vai trò Supabase.
+
+```powershell
+psql -X -h 127.0.0.1 -p 55439 -U postgres -d faceid_admin_qa -f tests/admin_migration.psql
+```
+
+Test tự tạo auth.users và auth.uid() giả lập, dựng nền 8 bảng từ schema local,
+chạy migration hai lần và kiểm tra RLS. Chỉ dùng test này trong container
+dùng một lần. Hủy container QA sau khi thử. Trước khi đưa lên cloud cần
+kiểm tra schema, chính sách và các quyền cột hiện có, sao lưu và thử phục hồi.
+Nếu có lỗi trong giao dịch, psql dừng và đóng kết nối để rollback.
+Sau commit, phục hồi bằng bản sao đã kiểm chứng cùng phiên bản Backend tương ứng.
+
+## Bốn hàm quản trị dựng lại cho local
+
+Migration nạp `admin_functions.sql` trước COMMIT. Snapshot 25/11 chỉ lưu tên,
+tham số và cờ SECURITY DEFINER. Kiểu trả về và hành vi sau đây là lựa chọn
+cho bản tương thích, cần đối chiếu với SQL gốc và bên gọi Web Admin trước
+khi phát hành. Không dùng script để ghi đè các hàm có sẵn trên project khác.
+
+| Hàm | Hành vi đã chọn |
+| --- | --- |
+| `prevent_role_escalation()` | Trigger BEFORE UPDATE trên NguoiDungHeThong, giữ UUID cố định. Chỉ dev_admin đang hoạt động được đổi vai trò hoặc trạng thái của tài khoản khác. |
+| `sync_auth_user_email()` | Gọi tường minh với phiên đăng nhập, sao chép email đã xác nhận của chính người gọi về hồ sơ đang hoạt động. Trả boolean cho biết có thay đổi. Không gắn trigger vào auth.users. |
+| `rpc_doi_ca_hoc` | Đổi ngày và giờ, bắt buộc có giờ kết thúc sau giờ bắt đầu. Từ chối ca đã mở điểm danh hoặc có lịch sử. Trùng thời điểm bắt đầu cùng lớp bị ràng buộc UNIQUE chặn. Chưa kiểm tra mọi dạng giao nhau giữa hai khoảng giờ. |
+| `rpc_dieu_chinh_diem_danh` | Chỉ sửa sau khi chốt hai lượt. Thiếu mốc chỉ cho phép vắng. Giữ mốc gốc và đặt is_synced=false khi thay đổi. |
+
+Hai RPC trả JSONB gồm `id` và `changed`. Quản trị viên được thao tác trực tiếp
+qua RPC. Giảng viên cần lớp được phân công và công tắc tương ứng đang bật.
+Thay đổi phải có lý do và được ghi cùng giao dịch vào NhatKyQuanTri.
+Gửi lại cùng giá trị trả changed=false và không tạo thêm nhật ký.
+
+`tests/admin_migration.psql` tự nạp `tests/admin_functions.psql`. Phần kiểm thử
+hàm chạy trong giao dịch được rollback. Môi trường này mô phỏng Auth bằng
+SQL, chưa xác minh được JWT thật hoặc cách Web Admin xử lý kết quả.
+
+### Đối chiếu kết quả trên Web Admin (27/12/2026)
+
+Kiểm tra lỗi RPC trước khi đọc data. Khi thành công, đối chiếu id với bản ghi
+đã chọn và kiểm tra changed là boolean. Nếu sai kiểu hoặc sai id, tải lại
+bản ghi để xác minh trước khi báo thành công.
+
+| Thao tác QA | Lưu lần đầu | Gửi lại cùng dữ liệu |
+| --- | --- | --- |
+| Dời ca 201 sang lịch mới | `{"id":201,"changed":true}` | `{"id":201,"changed":false}` |
+| Sửa bản ghi điểm danh 101 thành trễ | `{"id":101,"changed":true}` | `{"id":101,"changed":false}` |
+| Đồng bộ email đã xác nhận có thay đổi | `true` | `false` |
+
+ID trên là dữ liệu QA. Với changed=false, hiển thị “Dữ liệu không thay đổi”.
+Đồng bộ email trả false khi không cập nhật dòng nào, kể cả email chưa xác nhận.
+Khi gặp 42501, báo thiếu quyền. Với 22023, kiểm tra dữ liệu và trạng thái ca.
+Với 23505 khi dời ca, yêu cầu chọn lịch khác. Các mã này là SQLSTATE.
+
+Hàm dời ca hiện chặn ca có lượt đang mở, có thời điểm mở hoặc đóng, hoặc
+đã có lịch sử điểm danh. Cần xác nhận riêng quy định về lịch trong quá khứ
+và các khoảng giờ giao nhau trước khi triển khai.

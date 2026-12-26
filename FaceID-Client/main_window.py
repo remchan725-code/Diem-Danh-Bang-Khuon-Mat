@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import (
     QMessageBox, QGroupBox, QHBoxLayout, QLineEdit, QFileDialog, QAbstractItemView,
 )
 from PyQt6.QtGui import QPixmap, QImage, QPainter, QPen, QColor, QFont
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QThread
 
 # ==============================================================================
 # CẤU HÌNH MÔI TRƯỜNG
@@ -164,10 +164,29 @@ class ManHinhBatDauCa(QWidget):
                                  camera_id if self.phuong_thuc.currentData() == "camera" else None)
 
 
+class GuiMaWorker(QThread):
+    def __init__(self, parent, ca_hoc_id, loai_dot, ma_sv):
+        super().__init__(parent)
+        self.args = (ca_hoc_id, loai_dot, ma_sv)
+        self.success = False
+        self.message = ""
+
+    def run(self):
+        try:
+            result = api_client.gui_ma_sv(*self.args)
+            label = "Đã có trong hàng chờ" if result["da_co_trong_hang_cho"] else "Đã vào hàng chờ"
+            self.message = f"{label}: {result['ho_ten']}"
+            self.success = True
+        except Exception as exc:
+            self.message = str(exc)
+
+
 class ManHinhDiemDanhLive(QWidget):
     def __init__(self, chuyen_man_hinh):
         super().__init__()
         self.chuyen_man_hinh = chuyen_man_hinh
+        self.gui_ma_worker = None
+        self.dong_sau_khi_gui = False
         self.worker = None
         self.ca_hoc_id = None
         self.camera_id = 0
@@ -283,14 +302,30 @@ class ManHinhDiemDanhLive(QWidget):
             self.nhan_ket_qua.setText("Phát hiện khuôn mặt chưa xác định (từ chối).")
 
     def gui_ma(self):
-        try:
-            result = api_client.gui_ma_sv(self.ca_hoc_id, self.loai_dot, self.ma_sv.text())
-            label = "Đã có trong hàng chờ" if result["da_co_trong_hang_cho"] else "Đã vào hàng chờ"
-            self.nhan_ket_qua.setText(f"{label}: {result['ho_ten']}")
+        if self.gui_ma_worker is not None:
+            return
+        ma_sv = self.ma_sv.text().strip()
+        if not ma_sv:
+            self.nhan_ket_qua.setText("Vui lòng nhập mã sinh viên.")
+            return
+        self.nhan_ket_qua.setText("Đang gửi mã điểm danh…")
+        # Giữ nguyên ca và lượt trong lúc chờ phản hồi.
+        self.setEnabled(False)
+        self.gui_ma_worker = GuiMaWorker(self, self.ca_hoc_id, self.loai_dot, ma_sv)
+        self.gui_ma_worker.finished.connect(self.gui_ma_xong)
+        self.gui_ma_worker.start()
+
+    def gui_ma_xong(self):
+        worker = self.gui_ma_worker
+        self.gui_ma_worker = None
+        self.nhan_ket_qua.setText(worker.message)
+        if worker.success:
             self.ma_sv.clear()
-        except Exception as e:
-            self.nhan_ket_qua.setText(str(e))
+        worker.deleteLater()
+        self.setEnabled(True)
         self.ma_sv.setFocus()
+        if self.dong_sau_khi_gui:
+            self.window().close()
 
     def chon_dot(self):
         self.loai_dot = self.combo_dot.currentData()
@@ -582,6 +617,10 @@ class CuaSoChinh(QMainWindow):
             self.stack.setCurrentWidget(self.man_bat_dau)
 
     def closeEvent(self, event):
+        if self.man_diem_danh.gui_ma_worker is not None:
+            event.ignore()
+            self.man_diem_danh.dong_sau_khi_gui = True
+            return
         if self.man_diem_danh.worker and self.man_diem_danh.worker.isRunning():
             self.man_diem_danh.worker.dung_lai()
             self.man_diem_danh.worker.wait()

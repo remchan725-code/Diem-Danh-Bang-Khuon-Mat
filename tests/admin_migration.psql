@@ -1,0 +1,73 @@
+-- Chỉ chạy trên database QA mới trong container dùng một lần.
+\set ON_ERROR_STOP on
+SET client_min_messages = warning;
+DO $$
+BEGIN
+    IF current_database() <> 'faceid_admin_qa' OR to_regnamespace('auth') IS NOT NULL
+       OR EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public') THEN
+        RAISE EXCEPTION 'Requires empty faceid_admin_qa';
+    END IF;
+END $$;
+CREATE ROLE anon NOLOGIN;
+CREATE ROLE authenticated NOLOGIN;
+CREATE SCHEMA auth;
+CREATE TABLE auth.users(id uuid PRIMARY KEY, email text, email_confirmed_at timestamptz);
+CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
+$$ SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+GRANT USAGE ON SCHEMA auth TO authenticated;
+\ir ../FaceID-Database/schema_postgres.sql
+-- Tái tạo phần chênh lệch so với snapshot 8 bảng, trước khi tạo dữ liệu mẫu.
+DROP TABLE YeuCauDangKyKhuonMat;
+ALTER TABLE SinhVien DROP COLUMN user_id;
+INSERT INTO LopHoc(ten_lop) VALUES ('QA1'), ('QA2');
+INSERT INTO SinhVien(ma_sv, ho_ten, lop_id) VALUES ('SV1','QA1',1), ('SV2','QA2',2);
+INSERT INTO CaHoc(lop_id, ngay, gio_bat_dau) SELECT id, CURRENT_DATE, '08:00' FROM LopHoc;
+\ir ../FaceID-Database/migration_admin_from_8.psql
+INSERT INTO auth.users(id) SELECT lpad(i::text,32,'0')::uuid FROM generate_series(1,4) i;
+INSERT INTO NguoiDungHeThong(user_id,email,ho_ten,vai_tro)
+SELECT id, id::text || '@example.invalid', 'QA',
+       CASE right(id::text,1) WHEN '3' THEN 'dev_admin' WHEN '4' THEN 'sinh_vien' ELSE 'giang_vien' END
+FROM auth.users;
+INSERT INTO PhanCongGiangVien(giang_vien_id,lop_id)
+SELECT lpad(id::text,32,'0')::uuid, id FROM LopHoc;
+\ir ../FaceID-Database/migration_admin_from_8.psql
+DO $$
+BEGIN
+    ASSERT (SELECT count(*) FROM pg_tables WHERE schemaname='public' AND rowsecurity) = 13;
+    ASSERT (SELECT count(*) FROM pg_views WHERE schemaname='public') = 2;
+    ASSERT (SELECT count(*) FROM LopHoc_SinhVien) = 2;
+    ASSERT (SELECT count(*) FROM PhanCongGiangVien) = 2;
+    ASSERT NOT has_table_privilege('anon','public.nguoidunghethong','SELECT');
+    ASSERT NOT has_column_privilege('authenticated','public.sinhvien','vector_tho','SELECT');
+END $$;
+BEGIN;
+SET LOCAL ROLE authenticated;
+DO $$
+DECLARE i int;
+BEGIN
+    FOR i IN 1..2 LOOP
+        PERFORM set_config('request.jwt.claim.sub', lpad(i::text,32,'0'), true);
+        ASSERT (SELECT array_agg(id) FROM LopHoc) = ARRAY[i];
+        ASSERT (SELECT array_agg(lop_id) FROM CaHoc) = ARRAY[i];
+        ASSERT (SELECT array_agg(lop_id) FROM PhanCongGiangVien) = ARRAY[i];
+        ASSERT (SELECT array_agg(lop_id) FROM v_sinh_vien_an_toan) = ARRAY[i];
+        UPDATE NguoiDungHeThong SET vai_tro = 'dev_admin' WHERE user_id=auth.uid();
+        ASSERT NOT FOUND;
+        BEGIN
+            INSERT INTO PhanCongGiangVien(giang_vien_id,lop_id) VALUES(auth.uid(),3-i);
+            RAISE EXCEPTION 'Teacher self-assigned another class';
+        EXCEPTION WHEN insufficient_privilege THEN NULL;
+        END;
+    END LOOP;
+    PERFORM set_config('request.jwt.claim.sub', lpad('4',32,'0'), true);
+    ASSERT (SELECT count(*) FROM PhanCongGiangVien) = 0;
+    PERFORM set_config('request.jwt.claim.sub', lpad('3',32,'0'), true);
+    ASSERT (SELECT count(*) FROM LopHoc) = 2;
+    UPDATE NguoiDungHeThong SET is_active=false WHERE user_id=lpad('1',32,'0')::uuid;
+    ASSERT FOUND;
+    PERFORM set_config('request.jwt.claim.sub', lpad('1',32,'0'), true);
+    ASSERT (SELECT count(*) FROM LopHoc) = 0;
+END $$;
+ROLLBACK;
+SELECT 'RLS and migration checks passed' AS result;
+\ir admin_functions.psql

@@ -1,10 +1,13 @@
 """Kiểm tra danh tính với Supabase Auth và phân quyền theo ca học."""
 import os
+from contextlib import closing
 from dataclasses import dataclass
 from typing import Annotated
 from uuid import UUID
 
 import requests
+import psycopg2
+from db import get_connection
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -26,6 +29,14 @@ class Teacher:
         if not row:
             raise HTTPException(404, "Không tìm thấy ca học")
         self.require_class(row[0])
+        # Kiểm tra lại sau khi chờ AI hoặc khóa ca. Giữ phân công đến cuối giao dịch.
+        cur.execute(
+            """SELECT 1 FROM NguoiDungHeThong u
+               JOIN PhanCongGiangVien p ON p.giang_vien_id = u.user_id
+               WHERE u.user_id = %s AND u.is_active AND u.vai_tro = 'giang_vien'
+                 AND p.lop_id = %s FOR SHARE OF u, p""", (self.uid, row[0]))
+        if not cur.fetchone():
+            raise HTTPException(403, "Phân công giảng viên không còn hiệu lực")
         return row[0]
 
 
@@ -50,17 +61,22 @@ def current_teacher(auth: HTTPAuthorizationCredentials | None = Depends(HTTPBear
             raise unavailable
         user = response.json()
         uid = str(UUID(user["id"]))
-        meta = user.get("app_metadata")
     except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError):
         raise unavailable from None
 
-    # user_metadata có thể do người dùng tự sửa.
-    if not isinstance(meta, dict) or meta.get("vai_tro") != "giang_vien" or meta.get("is_active") is not True:
-        raise HTTPException(403, "Cần tài khoản giảng viên đang hoạt động")
-    classes = meta.get("lop_ids")
-    if not isinstance(classes, list) or not classes or not all(type(i) is int and 0 < i <= 2147483647 for i in classes):
+    try:
+        with closing(get_connection()) as conn, conn.cursor() as cur:
+            cur.execute(
+                """SELECT p.lop_id FROM NguoiDungHeThong u
+                   JOIN PhanCongGiangVien p ON p.giang_vien_id = u.user_id
+                   WHERE u.user_id = %s AND u.is_active AND u.vai_tro = 'giang_vien'""",
+                (uid,))
+            classes = tuple(row[0] for row in cur.fetchall())
+    except psycopg2.Error:
+        raise HTTPException(503, "Không thể kiểm tra phân công giảng viên") from None
+    if not classes:
         raise HTTPException(403, "Chưa có phân công lớp hợp lệ")
-    return Teacher(uid, tuple(classes))
+    return Teacher(uid, classes)
 
 
 TeacherDep = Annotated[Teacher, Depends(current_teacher)]

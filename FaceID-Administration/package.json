@@ -1,0 +1,19 @@
+{
+  "name": "faceid-administration",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "node smoke.js",
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "keywords": [],
+  "type": "module",
+  "dependencies": {
+    "@playwright/test": "^1.66.1",
+    "@supabase/supabase-js": "^2.121.0",
+    "lucide": "^1.96.0",
+    "vite": "^8.4.6"
+  }
+}

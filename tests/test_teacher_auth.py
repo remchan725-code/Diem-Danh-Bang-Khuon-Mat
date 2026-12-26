@@ -1,7 +1,9 @@
 import os
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch, Mock
 from uuid import UUID, uuid4
 
@@ -32,6 +34,7 @@ class TeacherTests(unittest.TestCase):
                                      SUPABASE_PUBLISHABLE_KEY="qa"))
         self.auth = self.enterContext(patch("teacher_auth.requests.get"))
         self.db = self.enterContext(patch("main.get_connection", side_effect=AssertionError("Unexpected DB")))
+        self.role_db = self.enterContext(patch("teacher_auth.get_connection"))
 
     def test_denied(self):
         self.assertEqual(self.client.get(CLASSES).status_code, 401)
@@ -41,13 +44,12 @@ class TeacherTests(unittest.TestCase):
             self.auth.return_value.status_code = status
             self.assertEqual(self.client.get(CLASSES).status_code, expected)
         self.auth.return_value.status_code = 200
-        for changes in [dict(is_active=False), dict(vai_tro="sinh_vien"), dict(lop_ids=[]),
-                        dict(lop_ids=[True]), dict(lop_ids=["1"])]:
-            user = identity(1)
-            user["user_metadata"] = identity(1)["app_metadata"]
-            user["app_metadata"].update(changes)
-            self.auth.return_value.json.return_value = user
-            self.assertEqual(self.client.get(CLASSES).status_code, 403)
+        self.auth.return_value.json.return_value = identity(1)
+        self.role_db.side_effect = psycopg2.errors.UndefinedTable("missing")
+        self.assertEqual(self.client.get(CLASSES).status_code, 503)
+        self.role_db.side_effect = None
+        self.role_db.return_value.cursor.return_value.__enter__.return_value.fetchall.return_value = []
+        self.assertEqual(self.client.get(CLASSES).status_code, 403)
 
     def test_client_refresh(self):
         self.enterContext(patch.multiple(api_client, _access=None, _refresh=None, _expires=0))
@@ -80,14 +82,22 @@ class TeacherTests(unittest.TestCase):
         with conn, conn.cursor() as cur:
             cur.execute("CREATE SCHEMA " + schema)
             cur.execute((ROOT / "FaceID-Database/schema_postgres.sql").read_text("utf8"))
+            cur.execute("CREATE TABLE NguoiDungHeThong(user_id uuid PRIMARY KEY, vai_tro text, is_active boolean)")
+            cur.execute("CREATE TABLE PhanCongGiangVien(giang_vien_id uuid, lop_id int)")
+            for i in (1, 2):
+                cur.execute("INSERT INTO NguoiDungHeThong VALUES (%s,'giang_vien',true)", (identity(i)["id"],))
+                cur.execute("INSERT INTO PhanCongGiangVien VALUES (%s,%s)", (identity(i)["id"], i))
             cur.execute("INSERT INTO LopHoc(ten_lop) VALUES ('A'),('B')")
             cur.execute("INSERT INTO CaHoc(lop_id, ngay, gio_bat_dau, gio_ket_thuc) "
                         "SELECT id, CURRENT_DATE, '08:00', '09:00' FROM LopHoc ORDER BY id")
             cur.execute("INSERT INTO SinhVien(ma_sv, ho_ten, lop_id) VALUES ('QA1','A',1),('QA2','B',2)")
+            cur.execute("UPDATE SinhVien SET vector_tho = %s::vector", ([1.0] * 512,))
         self.addCleanup(cleanup)
         self.db.side_effect = connect
+        self.role_db.side_effect = connect
         self.auth.side_effect = lambda url, headers, **kw: Mock(
-            status_code=200, json=lambda: identity(int(headers["Authorization"].split()[1])))
+            status_code=200, json=lambda: {"id": identity(int(headers["Authorization"].split()[1]))["id"],
+                                           "app_metadata": identity(1)["app_metadata"]})
         for i, other in [(1, 2), (2, 1)]:
             self.client.headers["Authorization"] = f"Bearer {i}"
             self.assertEqual([r["id"] for r in self.client.get(CLASSES).json()], [i])
@@ -102,12 +112,41 @@ class TeacherTests(unittest.TestCase):
                 for loai in ("dau_gio", "cuoi_gio"):
                     base = f"/ca-hoc/{ca}/dot-diem-danh/{loai}"
                     check("POST", base + "/mo?giang_vien_id=fake")
-                    check("POST", "/diem-danh/ma-sv", json=dict(ca_hoc_id=ca, loai_dot=loai, ma_sv=f"QA{ca}"))
-                    with patch("main.ai_core_client.process_frame", return_value=[]) as ai:
-                        check("POST", "/diem-danh", json=dict(ca_hoc_id=ca, frame_base64="qa"))
+                    code = dict(ca_hoc_id=ca, loai_dot=loai, ma_sv=f"QA{ca}")
+                    if loai == "dau_gio":
+                        check("POST", "/diem-danh/ma-sv", json=code)
+                    frame = dict(ca_hoc_id=ca, frame_base64="qa", loai_dot=loai)
+                    face = dict(vector=[1.0] * 512, bbox=[0, 0, 50, 50])
+                    with patch("main.ai_core_client.process_frame", return_value=[face, face]) as ai:
+                        result = check("POST", "/diem-danh", json=frame)
                         self.assertEqual(ai.call_count, int(allowed))
-                    check("GET", base + "/hang-cho")
-                    check("POST", base + "/xac-nhan")
+                    if allowed:
+                        first = "da_vao_hang_cho" if loai == "dau_gio" else "cho_giang_vien_xac_nhan"
+                        self.assertEqual([r["ket_qua"] for r in result["ket_qua"]], [first, "da_vao_hang_cho"])
+                        self.assertTrue(check("POST", "/diem-danh/ma-sv", json=code)["da_co_trong_hang_cho"])
+                    queue = check("GET", base + "/hang-cho")
+                    if allowed:
+                        self.assertEqual([r["ma_sv"] for r in queue], [code["ma_sv"]])
+                    if not allowed:
+                        check("POST", base + "/xac-nhan")
+                        continue
+                    processing, resume = Event(), Event()
+
+                    def slow_ai(_):
+                        processing.set()
+                        if not resume.wait(8):
+                            raise TimeoutError("Confirmation did not finish")
+                        return [face]
+
+                    with patch("main.ai_core_client.process_frame", side_effect=slow_ai), ThreadPoolExecutor(1) as pool:
+                        late = pool.submit(self.client.post, API + "/diem-danh", json=frame)
+                        try:
+                            self.assertTrue(processing.wait(5))
+                            check("POST", base + "/xac-nhan")
+                        finally:
+                            resume.set()
+                        self.assertEqual(late.result(timeout=5).status_code, 409)
+                    self.assertEqual(len(check("GET", base + "/hang-cho")), 1)
                 check("GET", f"/diem-danh/{ca}")
                 report = check("GET", f"/lop-hoc/{ca}/chuyen-can")
                 if allowed:
@@ -115,3 +154,11 @@ class TeacherTests(unittest.TestCase):
             with conn.cursor() as cur:
                 cur.execute("SELECT giang_vien_id FROM DotDiemDanh WHERE ca_hoc_id=%s", (i,))
                 self.assertEqual(cur.fetchall(), [(identity(i)["id"],)] * 2)
+        for change in ["is_active=false", "is_active=true, vai_tro='sinh_vien'"]:
+            with conn, conn.cursor() as cur:
+                cur.execute("UPDATE NguoiDungHeThong SET " + change)
+            self.assertEqual(self.client.get(CLASSES).status_code, 403)
+        with conn, conn.cursor() as cur:
+            cur.execute("UPDATE NguoiDungHeThong SET vai_tro='giang_vien'")
+            cur.execute("DELETE FROM PhanCongGiangVien WHERE lop_id=2")
+        self.assertEqual(self.client.get(CLASSES).status_code, 403)
