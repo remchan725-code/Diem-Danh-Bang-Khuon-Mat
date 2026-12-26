@@ -1,6 +1,8 @@
 # CLAUDE.md
 
-Behavioral guidelines to reduce common LLM coding mistakes, merged with project-specific context for the face recognition attendance system (NCKH).
+> **Synced Mirror of `AGENTS.md`** dành cho Claude Code và các công cụ đọc `CLAUDE.md`. Nguồn chuẩn cho Antigravity / Codex / Cursor là `AGENTS.md` — mọi thay đổi luật lõi phải giữ đồng bộ cả `AGENTS.md` và `CLAUDE.md`, đồng thời ghi vết tại `docs/ai_memory/INSTRUCTION_CHANGELOG.md`.
+
+Behavioral guidelines to reduce common LLM coding mistakes, merged with project-specific context, long-term AI memory protocol, and self-updating instruction rules for the face recognition attendance system (NCKH).
 
 **Tradeoff:** These guidelines bias toward caution over speed. For trivial tasks, use judgment.
 
@@ -56,7 +58,7 @@ Transform tasks into verifiable goals:
 - "Refactor X" → "Ensure tests pass before and after"
 
 For multi-step tasks, state a brief plan:
-```
+```text
 1. [Step] → verify: [check]
 2. [Step] → verify: [check]
 3. [Step] → verify: [check]
@@ -64,73 +66,114 @@ For multi-step tasks, state a brief plan:
 
 ---
 
-# Part 2: Project Context
+# Part 2: Project Context & Hard Rules
 
 ## Overview
 
-Two-person NCKH research project: an automated face recognition attendance system.
+Two-person NCKH research project (Khoa CNTT&TT HVQLGD — Nguyễn Hồng Nam & Nguyễn Minh Đức): an automated face recognition attendance system with anti-spoofing focus.
 
-- **Member B (backend + infrastructure):** the project owner of this repo, an IT student.
-- **AI service:** InsightFace/ArcFace 512-dim embeddings, stored under `FaceID-Backend/ai_service/`. Keep its response contract stable unless both project members agree to change it.
+- **Member B (backend + infrastructure + web/client integration):** the project owner of this repo, an IT student.
+- **AI service:** InsightFace (`buffalo_l`) 512-dim embeddings, located in `FaceID-Backend/ai_service/` (runs as a separate process on port `8001`). Keep its response contract stable unless both project members agree to change it.
+- **Current 2-Phase Strategy (from advisor review 2026-11-19):**
+  - **Pha 1 (active priority):** Solidify and run the core attendance system end-to-end **without depending on face recognition** (input via `ma_sv`, multi-class/multi-session/room schedule, lecturer confirmation queue, audit-logged edits, statistics + CSV/Excel export, student portal).
+  - **Pha 2 (next):** Plug face recognition (`InsightFace`) cleanly into the `ma_sv` identification step, prioritizing accurate identity matching + stranger rejection + blurry/bad-image feedback before latency tuning, then Liveness Detection and Offline SQLite sync.
 
-## Stack
+## Stack & Repository Layout
 
-- Client: PyQt6, `QStackedWidget`, `QThread`, `pyqtSignal` (`FaceID-Client/`)
-- Backend: Python/FastAPI and the InsightFace AI service (`FaceID-Backend/`)
-- Data: local SQLite attendance/cache on client; PostgreSQL + pgvector schema and Docker Compose (`FaceID-Database/`)
-- Infra: Docker Compose (PostgreSQL + pgvector, must work on Windows)
-- Encryption: Fernet (`FaceID-Backend/crypto_utils.py`)
-- Tests: local-core unit tests under `tests/`; no database sync integration tests yet
+- **Client (`FaceID-Client/`):** PyQt6 (`QStackedWidget`, `QThread`, `pyqtSignal`), OpenCV, local SQLite cache (`local_attendance_core.py`, not yet wired to main GUI or sync API). Student face registration was intentionally removed from Client and moved to Web Admin.
+- **Backend (`FaceID-Backend/`):** Python 3.12+ / FastAPI (`:8000`) + InsightFace AI service (`ai_service/insightface_run.py`, `:8001`) + Fernet encryption (`crypto_utils.py`) + AI adapter (`ai_core_client.py`).
+- **Database (`FaceID-Database/`):** PostgreSQL + `pgvector` (`schema_postgres.sql`, `migration_2026_11_25_phase1_sync.sql`, Docker Compose mapping host port `5434 -> 5432`, and Supabase Cloud with RLS/Column Security/Views/RPCs).
+- **Web Admin (`FaceID-Administration/`):** **Separate nested Git repository** (`.git/` inside) — React 19 + TypeScript + Vite 8 + Tailwind v4 + Supabase JS (`sb_publishable_...`, PKCE, `sessionStorage`). Deployed to Vercel; connects to FastAPI via Cloudflare Tunnel with `dev_admin`-only runtime Backend URL override. Detailed sub-context lives in `FaceID-Administration/AI_CONTEXT_LOG.md`.
+- **Tests:** `tests/test_local_attendance_core.py` (Python pytest); `FaceID-Administration/src/lib/*.test.ts` (Node `tsx --test`). No PostgreSQL/Supabase integration test suite yet.
 
-## Key files
+## Project-Specific Hard Rules
 
-- `FaceID-Backend/main.py` - FastAPI endpoints
-- `FaceID-Backend/ai_core_client.py` - adapter from AI response (`faces: [{embedding: ...}]`) to the flat format `main.py` expects
-- `FaceID-Backend/ai_service/insightface_run.py` - InsightFace service
-- `FaceID-Database/schema_postgres.sql` - PostgreSQL/pgvector schema
-- `FaceID-Client/api_client.py`, `camera_worker.py`, `main_window.py` - client UI
-- `FaceID-Client/local_attendance_core.py` - local recognition/cache core; not yet wired to the main UI or sync API
+**Database & Supabase Security**
+- Core Vietnamese table names (`LopHoc`, `SinhVien`, `LopHoc_SinhVien`, `CaHoc`, `LichSuDiemDanh`, `DotDiemDanh`, `HangChoDiemDanh`, `YeuCauDangKyKhuonMat`, `NhatKyXacThuc`, plus Supabase admin tables `NguoiDungHeThong`, `PhanCongGiangVien`, `CauHinhQuyenGiangVien`, `NhatKyQuanTri`). **Keep Vietnamese naming consistent; never rename to English.**
+- Face vectors use **dual columns on purpose**: `vector_tho VECTOR(512)` for pgvector cosine search and `vector_khuon_mat BYTEA` for Fernet-encrypted template storage. **Never merge them into one column** and **never persist raw face images** long-term.
+- **Biometric protection:** Never expose `vector_tho`, `vector_khuon_mat`, `vector_tho_tam`, or `vector_khuon_mat_tam` to browser clients. Web queries must go through safe views (`v_sinh_vien_an_toan`, `v_yeu_cau_khuon_mat_an_toan`) and controlled RPCs (`rpc_dieu_chinh_diem_danh`, `rpc_doi_ca_hoc`, `rpc_duyet_yeu_cau_khuon_mat`).
+- `NhatKyXacThuc` is append-only / read-only for clients; never allow edit/delete.
+- `ON CONFLICT DO NOTHING` on attendance inserts is intentional (handles duplicate frame captures). Don't replace it blindly with error handling — though note the known queue-duplicate response edge case in `docs/ai_memory/KNOWN_ISSUES.md`.
+- Any schema change that impacts local attendance must be considered for **both** SQLite and PostgreSQL. State explicitly if only one is affected.
+- **Never** run migrations on live Supabase or drop/truncate shared databases without explicit owner approval, and **never** put triggers on `auth.users`.
 
-## Project-specific rules
+**AI Core Boundary**
+- Never change field names in the AI Core contract (`FaceID-Backend/ai_service/`) unilaterally. If a mismatch appears (e.g. `embedding` vs `vector`), surface it and let the owner raise it with Member A.
+- Keep adaptation logic inside `FaceID-Backend/ai_core_client.py` so `main.py` stays insulated from Member A's payload format.
+- Keep `vector_version` consistent (`insightface_buffalo_l_v1`) between Backend and local Client core.
 
-**Database**
-- Tables: `LopHoc`, `SinhVien`, `CaHoc`, `LichSuDiemDanh`, `NhatKyXacThuc` (audit log). Keep Vietnamese naming consistent; don't rename to English.
-- Face vectors use dual columns on purpose: `vector_tho vector(512)` for pgvector cosine search, `vector_ma_hoa BYTEA` for encrypted storage. Don't merge them into one column.
-- `ON CONFLICT DO NOTHING` on attendance inserts is intentional (handles duplicate frame captures). Don't replace it with error handling.
-- Any schema change must be written for **both** SQLite and PostgreSQL. State explicitly if only one is affected.
+**UI & Web Client**
+- **PyQt6 (`FaceID-Client/`):** Never run camera/network calls on the main Qt thread. Always use `QThread` + `pyqtSignal` (as `camera_worker.py` does).
+- **Web Admin (`FaceID-Administration/`):** Never expose `service_role` / `sb_secret_...` keys or DB credentials in browser code. Keep `shouldCreateUser: false`, `sessionStorage` + PKCE, and never fake success responses when running in Supabase Live mode (`!isDemoMode`).
 
-**AI Core boundary**
-- Never change field names in the AI Core contract unilaterally. If a mismatch appears (e.g. `embedding` vs `vector`), surface it and let the owner raise it with Member A.
-- Keep the adaptation logic inside `ai_core_client.py` so `main.py` stays unaware of A's format.
+**Testing & Verification**
+- Previously established cosine distance references: stranger ≈ `0.96` (rejected), matching student ≈ `0.08`. Any change that shifts these significantly is a red flag — report it.
+- New Python tests go in `pytest` format (`.\.venv\Scripts\python.exe -m pytest`).
+- DB changes should be verified against a real/isolated PostgreSQL or test Supabase instance, not just by reading SQL.
+- When modifying `FaceID-Administration/`, verify with `npx tsx --test src/lib/*.test.ts`, `npm run lint`, and `npm run build`.
 
-**UI**
-- Never run camera/network calls on the main Qt thread. Use `QThread` + `pyqtSignal` (as `camera_worker.py` does).
-
-**Testing / verification**
-- Previously established reference values: stranger ≈ 0.96 cosine distance (rejected), matching student ≈ 0.08. A change that shifts these significantly is a red flag - report it.
-- New tests go in pytest format.
-- DB changes should be verified against a real PostgreSQL instance via Docker Compose, not just by reading the SQL.
-
-**Environment**
-- Dev machine is Windows. Prefer commands and paths that work there; flag anything that needs Linux/macOS.
-
-## How to work with the owner
-
-The owner is learning while building, so the goal is understanding, not just a working diff.
-
-- **Hint first, solution second.** When fixing a bug or reviewing code, point to where the problem is and what kind of problem it is. Give the full fix only if asked or after they've tried.
-- **Review concretely.** Point out specific errors (typos, missing columns/semicolons, Docker volume misconfig) rather than vague advice.
-- **Respect their variations.** They often extend provided schemas/code on their own (extra constraints, audit tables). Review what they wrote; don't overwrite it with the original.
-- **Explain with everyday analogies** (e.g. restaurant / shift-work) and short visuals when introducing a concept. Reply in Vietnamese, casual tone; keep code identifiers in their original form.
-- Explain the *why* behind a design decision, not only the *what*.
-
-## Open items (don't "fix" these unprompted, but keep in mind)
-
-- Confirm Docker runs correctly on the Windows dev machine
-- Resolve `embedding` vs `vector` field name with Member A
-- Login screen wireframes
-- Test `CameraWorker` with a live camera feed
+**Environment & Git Safety**
+- Dev machine is **Windows (PowerShell)**. Prefer Windows-compatible commands and paths (e.g., `.\.venv\Scripts\python.exe`); flag anything requiring Linux/macOS.
+- Do not `git add`, `commit`, or `push` unless explicitly requested. Remember `FaceID-Administration/` is a nested Git repo — do not accidentally stage it into the parent repo.
+- Never write real secrets (`FERNET_KEY`, `LOCAL_FERNET_KEY`, `sb_secret_...`, DB passwords, JWTs) into code, logs, or memory files.
 
 ---
 
-**These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, clarifying questions come before implementation rather than after mistakes, and the owner understands each change well enough to explain it themselves.
+# Part 3: How to Work With the Owner
+
+The owner is learning while building, so the goal is **understanding**, not just a working diff.
+
+- **Hint first, solution second.** When fixing a bug or reviewing code, point to where the problem is and what kind of problem it is. Give the full fix only if asked or after they've tried. *(Exception: when the owner explicitly asks you to implement/build a feature or file system directly, implement it cleanly while still explaining the reasoning.)*
+- **Review concretely.** Point out specific errors (typos, missing columns/semicolons, Docker volume misconfig, RLS leaks) rather than vague advice.
+- **Respect their variations.** They often extend provided schemas/code on their own (extra constraints, audit tables, UI additions). Review what they wrote; don't overwrite it with a generic version.
+- **Explain with everyday analogies** (e.g. restaurant / shift-work / RAM vs. hard drive) and short visuals when introducing a concept. **Reply in Vietnamese, casual tone; keep code identifiers in their original form.**
+- Explain the *why* behind a design decision, not only the *what*.
+
+---
+
+# Part 4: AI Knowledge System & Self-Updating Instructions
+
+## 1. Memory Separation (AI RAM vs. Human Archive)
+
+To avoid bloating the context window on long-running sessions and to allow seamless switching between chats, models, or AI agents, project knowledge is strictly separated:
+
+- **`docs/ai_memory/` (AI-dedicated, lean & bounded):**
+  - `docs/ai_memory/CURRENT_STATE.md` — **MANDATORY read at session start** (hot status, ≤ 150 lines, overwritten in-place).
+  - `docs/ai_memory/ARCHITECTURE.md` — Technical map: modules, tables/views/RPCs, endpoints, run/test commands (≤ 220 lines, read on demand).
+  - `docs/ai_memory/DECISIONS.md` — Active ADRs explaining *why* choices were made (≤ 180 lines, read before changing design).
+  - `docs/ai_memory/KNOWN_ISSUES.md` — Active edge cases, tech debt, unverified pieces (≤ 120 lines; don't fix unprompted, keep in mind).
+  - `docs/ai_memory/INSTRUCTION_CHANGELOG.md` — Audit log of changes to `AGENTS.md`, `CLAUDE.md`, and `.agents/rules/*.md` (≤ 100 lines).
+  - `docs/ai_memory/README.md` — Usage guide & copy-paste handoff prompts.
+- **`FaceID-Administration/AI_CONTEXT_LOG.md`:** Detailed sub-repo memory for Web Admin (read & update whenever working inside `FaceID-Administration/`).
+- **`nhật ký dự án.txt` (Human-facing chronological archive):** Detailed cumulative log designed for both humans and NCKH progress reporting. **NEVER shorten, condense, or rewrite historical entries in `nhật ký dự án.txt`.** Do not load all of it into context unless checking historical context or drafting a report; only append a new dated milestone at the end when asked or when closing a major milestone.
+
+## 2. Session Lifecycle Protocol
+
+1. **Session Start (Bootstrap):**
+   - Always read `docs/ai_memory/CURRENT_STATE.md` and inspect `git status` + `git log -n 5` before making plans or edits.
+   - Load `ARCHITECTURE.md`, `DECISIONS.md`, `KNOWN_ISSUES.md`, or `FaceID-Administration/AI_CONTEXT_LOG.md` **only when relevant** to the current task.
+2. **Session Handoff / Before Switching Chat (replaces `/compact` via prompt):**
+   - When the owner wraps up a session or asks to hand off / save state, update `docs/ai_memory/CURRENT_STATE.md` (in-place) and any impacted files in `docs/ai_memory/` (plus `FaceID-Administration/AI_CONTEXT_LOG.md` if Web Admin changed), respecting every file's line budget.
+
+## 3. Self-Updating Instructions Protocol (Cơ Chế Tự Cập Nhật Instructions)
+
+AI Agents are expected to keep these instructions alive and accurate as the project evolves — **with guardrails against drift and bloat**:
+
+- **When to trigger an instruction update check:**
+  1. You discover a stale fact in `AGENTS.md`, `CLAUDE.md`, or `.agents/rules/*.md` (wrong file path, renamed column/endpoint, completed milestone still listed as missing).
+  2. The owner corrects your behavior, establishes a new recurring convention, or approves a major architectural shift (e.g., completing Pha 1 → starting Pha 2, enabling JWT auth, adding Liveness).
+  3. The owner explicitly asks you to update or refine instructions.
+- **Two-tier update authority:**
+  - **Tier A — Dynamic Memory (`docs/ai_memory/*`):** Update directly at the end of completed milestones or upon handoff prompt; auto-prune resolved items to stay within line limits.
+  - **Tier B — System Instructions (`AGENTS.md`, `CLAUDE.md`, `.agents/rules/*.md`):**
+    - *Default (Propose-First):* Present a concise **Instruction Update Proposal** (Why + exact additions/edits/removals + byte-size impact) and wait for owner confirmation before editing.
+    - *Direct Apply:* If the owner explicitly commands you to update instructions immediately (e.g., *"cập nhật instruction luôn đi"*), apply directly and summarize the diff clearly afterward.
+- **Mandatory invariants on every instruction update:**
+  1. **Dual-file sync:** Keep `AGENTS.md` and `CLAUDE.md` synchronized (same rules, context, and protocols; only the top title/mirror note differs).
+  2. **Budget cap:** Keep `AGENTS.md` and `CLAUDE.md` strictly **under 20 KB** (safely below Antigravity's 24 KB per-file truncation cap and 20,000-token rules budget). Move specialized checklists to `.agents/rules/<topic>.md` with valid YAML frontmatter (`trigger: model_decision` or `glob`).
+  3. **Anti-drift lock:** Never silently delete or water down **Part 1 (General Guidelines)**, **Part 3 (How to Work With the Owner)**, or **Security/Biometric Hard Rules** unless explicitly instructed by the owner.
+  4. **Traceability:** Record every edit to `AGENTS.md`, `CLAUDE.md`, or `.agents/rules/*.md` as a brief entry in `docs/ai_memory/INSTRUCTION_CHANGELOG.md`.
+
+---
+
+**These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, clarifying questions come before implementation rather than after mistakes, new chat sessions resume seamlessly in seconds from `docs/ai_memory/CURRENT_STATE.md`, and the owner understands each change well enough to explain it themselves.
