@@ -150,7 +150,6 @@ Mục tiêu tiếp theo:
 2. Chạy trọn luồng PyQt → FastAPI → Supabase thử nghiệm với AI Core tắt trên 2–3 lớp, nhiều ca. Kiểm tra cả trường hợp gửi mã đúng lúc giảng viên đóng lượt và đối chiếu danh sách chờ với kết quả sau khi chốt.
 3. Trước khi nghiệm thu Pha 1, chốt cách tính chuyên cần khi chỉ có một mốc, kiểm tra quyền giảng viên theo lớp và hoàn thiện thống kê, xuất báo cáo.
 
-<<<<<<< HEAD
 - 26/12/2026 — Kiểm thử Pha 1 trên local và thống kê chuyên cần, Migration tối thiểu và phân quyền giảng viên.
 1. Theo lựa chọn của nhóm, Supabase chỉ được đọc. Schema còn thiếu SinhVien.khoa, CaHoc.phong_hoc và LopHoc_SinhVien. Đã chạy migration tối thiểu trong PostgreSQL QA tạm tại local với 10 sinh viên, 2 lớp, 4 ca.
 2. Khi cả hai lượt đã đóng, đủ hai mốc tính có mặt, thiếu một hoặc cả hai tính vắng. PyQt hiển thị kết quả tạm trước khi chốt. Backend khóa theo ca khi chốt và khóa lượt khi nhận diện để đồng bộ với thao tác đóng.
@@ -167,7 +166,7 @@ Mục tiêu tiếp theo:
 Mục tiêu tiếp theo sau phiên 26/12/2026
 - Kiểm thử đăng nhập thật và phân quyền hai lớp trên môi trường được phép, sau đó kiểm tra luồng DroidCam → AI Core → Backend và đối chiếu kết quả hai lượt.
 - Thống nhất quy trình cấp tài khoản giảng viên và phạm vi quyền của sinh viên trước khi triển khai chức năng tự điểm danh.
-=======
+
 - 26/12/2026 — Đồng bộ sau khi pull commit `a16e186` và rà soát các điểm lệch giữa 2 môi trường dev (Nam & Đức):
 1. Tình hình đồng bộ mã nguồn:
    - Trước ngày 24/12, máy Nam còn các file chưa kịp commit gồm hệ thống quy ước & bộ nhớ AI (`AGENTS.md`, `CLAUDE.md`, `.agents/`, `docs/ai_memory/`) và báo cáo `docs/bao_cao/bao_cao_tien_do_2026-11-25.md`.
@@ -177,4 +176,3 @@ Mục tiêu tiếp theo sau phiên 26/12/2026
    - **File `CODEX.md` và `.postman/` trong commit `a16e186`:** `CODEX.md` hiện đang chứa hướng dẫn cho một dự án Java/Spring Boot/Maven (`pom.xml`, `mvn test`, `inventory/order`), khác tech stack Python/FastAPI/PyQt6/PostgreSQL/React của nhóm, dễ khiến AI Agent (Codex) hiểu nhầm dự án; ngoài ra có 2 file config Postman rỗng (`.postman/resources.yaml`, `postman/globals/workspace.globals.yaml`). Hiện tạm giữ nguyên để hai thành viên trao đổi rồi dọn/sửa thống nhất (quy ước chuẩn của dự án đang nằm ở `AGENTS.md`, `CLAUDE.md` và `docs/ai_memory/`).
    - **Phân tách repo Web Admin (`FaceID-Administration/`):** `FaceID-Administration/` là một Git repository riêng nằm bên trong thư mục dự án chính (đồng bộ trực tiếp với Vercel), không được stage chung vào repo gốc — khi cần chạy Web Admin trên máy khác cần kéo đúng repo con này.
    - **Chi tiết kỹ thuật ghi nhận cho bước tiếp theo:** Nhánh `POST /api/v1/diem-danh/ma-sv` đã xử lý tốt `FOR SHARE OF d` và `ON CONFLICT ... RETURNING id`, nên áp dụng lại mẫu này cho nhánh camera `POST /api/v1/diem-danh` đang còn lỗi biên trùng hàng chờ; đồng thời hàm `gui_ma()` trong `FaceID-Client/main_window.py` hiện gọi HTTP đồng bộ trên main thread Qt (`timeout=5s`), cần lưu ý bọc sang `QThread` nếu mạng tới Supabase/cloud chậm.
->>>>>>> 7d085ca88d412519c7f86c8fafbf1d720b938cb7
