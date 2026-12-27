@@ -201,3 +201,15 @@ Mục tiêu tiếp theo sau phiên 26/12/2026
 3. Đã thêm bảng đối chiếu vào docs/phan_quyen_giang_vien.md. Chưa có mã Web Admin trong FaceID-Administration để kiểm tra giao diện. Tiếp theo cần nguồn Web Admin, kiểm thử đăng nhập thật trên môi trường được phép và xác nhận quy tắc lịch quá khứ, trùng giờ một phần.
 
 - 27/12/2026 — Xây dựng Web Admin đầu tiên trong FaceID-Administration bằng Vite và Supabase JS. Có chế độ mẫu, sổ điểm danh theo ca, lọc, tìm kiếm, sửa trạng thái, dời ca và đồng bộ email khi kết nối. Build đạt, Edge mẫu 1366 và 375 px đạt. Chưa thử Auth thật hay ghi cloud. Tiếp theo kiểm thử bằng tài khoản QA hai vai trò và đối chiếu nhật ký SQL. Xem FaceID-Administration/README.md.
+
+- Web Admin — Kiểm thử tích hợp Auth cục bộ sau bản giao diện mẫu.
+1. npm run test:auth chạy Edge, GoTrue, PostgREST và PostgreSQL 16 + pgvector tạm. JWT thật cục bộ, auth.uid() dựng trong QA. Giảng viên thấy 1 lớp, sửa thành trễ, mất nút sửa khi tắt quyền và tải lại. Admin thấy 2 lớp, dời giờ kết thúc sang 09:30. Đối chiếu đúng dữ liệu và 2 dòng nhật ký gồm tài khoản, hành động, lý do.
+2. Cloud chỉ đọc danh sách bảng, còn 8 bảng public. Chưa áp dụng migration hoặc thử đăng nhập cloud. Hướng dẫn ở FaceID-Administration/README.md.
+
+- Supabase vvholtqyeyvvgcjyfsqq — Đã triển khai add_faceid_admin_from_eight_tables. Trước khi chạy có 8 bảng public trống và 0 tài khoản Auth. Kiểm tra sau triển khai có đủ 13 bảng bật RLS, 32 policy, 3 RPC nghiệp vụ cấp cho authenticated và chặn anon. Hai quyền giảng viên mặc định tắt. Đồng bộ quyền view và trigger vào migration_admin_from_8.psql.
+- Chưa tạo tài khoản quản trị cloud. Security Advisor cảnh báo vector trong public, hàm rls_auto_enable có sẵn và các hàm SECURITY DEFINER cấp cho authenticated. Cần rà soát trước khi dùng dữ liệu sinh trắc học thật.
+
+- Đã tạo tài khoản Auth đầu tiên bằng liên kết email, gắn đúng UUID với dev_admin, tên hiển thị Quản trị viên. Chờ chủ tài khoản xác nhận email và đặt mật khẩu. Web Admin dùng URL và publishable key trong .env.local bị Git bỏ qua. Build và kiểm tra trang đăng nhập localhost:3000 đạt. Docker QA đạt đặt lại mật khẩu, đăng nhập, phân quyền, RPC và nhật ký. Chưa xác minh đăng nhập cloud của chủ tài khoản.
+
+- Quản lý sinh viên — Đã xác nhận tài khoản dev_admin có email đã xác thực và từng đăng nhập. Triển khai faceid_admin_student_management trên Supabase Cloud. Kiểm tra quyền thực thi RPC, chặn DELETE trực tiếp từ authenticated. Sau triển khai còn 0 lớp và 0 sinh viên. Không đưa dữ liệu QA lên cloud.
+- Web Admin thêm tab Sinh viên cho admin, tạo lớp, tìm không dấu, lọc lớp chính, thêm/sửa/xóa có điều kiện và ghi nhật ký. Giữ mã cố định và giữ lớp học phần cũ khi chuyển lớp. Docker QA kiểm thử CRUD, trùng mã, chặn xóa khi có điểm danh, audit. Build và smoke 1366/375 đạt. Đã kiểm tra localhost:3000 phục vụ bản build mới.

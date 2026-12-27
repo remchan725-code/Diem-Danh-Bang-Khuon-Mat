@@ -22,3 +22,42 @@ VITE_SUPABASE_PUBLISHABLE_KEY=YOUR_PUBLISHABLE_KEY
 Chỉ dùng khóa công khai. Mọi biến VITE_ đều có thể đọc từ trình duyệt.
 Phiên đăng nhập chỉ lưu trong bộ nhớ. Kiểm tra phân quyền bằng tài khoản QA
 trước khi dùng dữ liệu thật. Chế độ mẫu không kiểm thử RLS, JWT hoặc nhật ký SQL.
+
+## Kiểm thử đăng nhập cục bộ
+
+Chạy `npm run test:auth` từ FaceID-Administration với Docker Desktop đang chạy và Edge đã cài.
+Script tạo mạng riêng và ba container tạm (pgvector/pgvector:pg16, supabase/gotrue:v2.177.0,
+postgrest/postgrest:v12.2.12). Các cổng Auth và REST chỉ mở trên 127.0.0.1.
+Vite chuyển tiếp yêu cầu đến các dịch vụ này và bỏ qua .env. Hai tài khoản tạm
+dùng email tự xác nhận. Hàm auth.uid() trong QA đọc sub từ JWT do PostgREST xác minh.
+
+Giảng viên chỉ thấy QA1, sửa một bản ghi rồi mất nút sửa khi tắt quyền và tải lại.
+Quản trị viên thấy cả hai lớp và dời giờ kết thúc của QA2.
+Script đối chiếu dữ liệu và hai dòng nhật ký SQL, sau đó dừng các container.
+Kiểm thử này không bao gồm gateway Supabase cloud hoặc gửi thư xác nhận.
+
+## Kích hoạt tài khoản Cloud
+
+Chạy `npm run dev -- --host 127.0.0.1 --port 3000 --strictPort` khi cổng 3000 đang trống.
+Mở http://localhost:3000/ và liên kết trong email Supabase trên cùng máy.
+Đặt mật khẩu ít nhất 12 ký tự. Nếu liên kết hết hạn, nhập email trên trang đăng nhập
+và chọn “Gửi liên kết đặt mật khẩu”. Không chia sẻ URL chứa token.
+Địa chỉ chuyển hướng cần được Supabase Auth cho phép. Tài khoản phải có quyền
+trong nguoidunghethong để xem sổ điểm danh. Không đưa .env.local vào Git.
+
+## Quản lý sinh viên
+
+Đăng nhập bằng dev_admin và chọn Sinh viên. Nếu chưa có lớp, dùng Thêm lớp.
+Nhập mã sinh viên duy nhất, họ tên, lớp chính và khóa (tùy chọn). Tìm kiếm hỗ trợ
+tên không dấu. Bộ lọc lớp dùng lớp chính. Cột khuôn mặt chỉ hiển thị trạng thái có
+dữ liệu vector, không xác nhận chất lượng mẫu hay khả năng chống giả mạo.
+
+Mã sinh viên được giữ cố định. Đổi lớp chính vẫn giữ liên kết lớp học phần cũ,
+nên giảng viên phụ trách lớp cũ có thể còn quyền xem sinh viên. Chỉ xóa được
+hồ sơ chưa có tài khoản, vector, yêu cầu đăng ký, lớp bổ sung, điểm danh,
+hàng chờ hay nhật ký xác thực. Sau khi xác nhận, thao tác xóa là vĩnh viễn.
+
+Migration tổng migration_admin_from_8.psql đã nạp student_admin.sql.
+Với hệ thống đã có 13 bảng quản trị theo migration cũ, chạy riêng student_admin.sql.
+Dùng npm run test:auth để thử với dữ liệu tạm. Danh sách mẫu trong chế độ demo
+độc lập với sổ điểm danh mẫu.

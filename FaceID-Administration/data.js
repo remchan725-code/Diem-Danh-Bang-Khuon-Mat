@@ -1,5 +1,6 @@
 ﻿import {createClient} from '@supabase/supabase-js'
-const {VITE_SUPABASE_URL:url,VITE_SUPABASE_PUBLISHABLE_KEY:key}=import.meta.env
+const url=import.meta.env.VITE_SUPABASE_URL
+const key=import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
 export const demo=!url&&!key
 export const db=url&&key?createClient(url,key,{auth:{persistSession:false,detectSessionInUrl:false}}):null
 
@@ -14,7 +15,7 @@ export async function read(query){
  if(error) throw error
  return data
 }
-async function pages(table,columns,filter=q=>q){
+export async function pages(table,columns,filter=q=>q){
  const all=[]
  for(;;){
  const rows=await read(filter(db.from(table).select(columns)).order('id').range(all.length,all.length+499))

@@ -12,8 +12,53 @@ function notice(message){
  toast.textContent=message;toast.hidden=false
  clearTimeout(timer);timer=setTimeout(()=>toast.hidden=true,4500)
 }
+async function startAuth(){
+ const params=new URLSearchParams(location.hash.slice(1))
+ if(!params.has('access_token')&&!params.has('error')&&!new URLSearchParams(location.search).has('error'))return login()
+ history.replaceState(null,'',location.pathname)
+ try{
+ const access_token=params.get('access_token'),refresh_token=params.get('refresh_token')
+ if(!access_token||!refresh_token)throw Error()
+ await read(db.auth.setSession({access_token,refresh_token}))
+ user=(await read(db.auth.getUser())).user
+ if(!user?.email_confirmed_at)throw Error()
+ }catch{
+ login()
+ notice('Liên kết không hợp lệ hoặc đã hết hạn. Hãy yêu cầu liên kết mới.')
+ return
+ }
+ main.innerHTML=`<form class="login">${brand}<h1>Đặt mật khẩu</h1><b>${esc(user.email)}</b>
+ <label>Mật khẩu mới (ít nhất 12 ký tự)<input type="password" minlength="12" required autocomplete="new-password"></label>
+ <label>Nhập lại mật khẩu<input type="password" required autocomplete="new-password"></label>
+ <button class="primary">Lưu mật khẩu</button></form>`
+ icons()
+ $('form').onsubmit=async e=>{
+ e.preventDefault()
+ const [first,second,submit]=e.target.elements
+ if(first.value!==second.value)return notice('Hai mật khẩu chưa khớp.')
+ submit.disabled=true
+ try{
+ await read(db.auth.updateUser({password:first.value}))
+ notice('Đã lưu mật khẩu.')
+ await refresh()
+ }catch{notice('Không lưu được mật khẩu. Kiểm tra mật khẩu hoặc yêu cầu liên kết mới.')}
+ finally{submit.disabled=false}
+ }
+}
 function login(){
  main.innerHTML=`<form class="login">${brand}<h1>Đăng nhập</h1><label>Email<input type="email" required autocomplete="username"></label><label>Mật khẩu<input type="password" required autocomplete="current-password"></label><button class="primary">Đăng nhập</button></form>`
+ $('form').insertAdjacentHTML('beforeend','<button type="button" id="recover">Gửi liên kết đặt mật khẩu</button>')
+ $('#recover').onclick=async e=>{
+ const email=$('[type=email]')
+ if(!email.reportValidity())return
+ const button=e.currentTarget
+ button.disabled=true
+ try{
+ await read(db.auth.resetPasswordForEmail(email.value.trim(),{redirectTo:location.origin+'/'}))
+ notice('Nếu tài khoản hợp lệ, hãy kiểm tra hộp thư.')
+ }catch{notice('Chưa gửi được thư. Vui lòng thử lại sau.')}
+ finally{button.disabled=false}
+ }
  icons()
  $('form').onsubmit=async e=>{
  e.preventDefault()
@@ -41,6 +86,7 @@ async function refresh(id){
 }
 const time=t=>t?.slice(0,5)||'—'
 const name=r=>r.sinhvien?.ho_ten||'Sinh viên #'+r.sinh_vien_id
+import {students} from './students'
 function render(){
  filter=query=''
  main.innerHTML=`<header>${brand}<span>${demo?'Dữ liệu mẫu':profile.admin?'Quản trị viên':'Giảng viên'}</span><b>${esc(profile.ho_ten)}</b>
@@ -51,6 +97,11 @@ function render(){
  <div class="stats">${Object.entries({'':'Bản ghi',...labels}).map(([k,label],i)=>`<button data-filter="${k}">${icon(['users','check','clock','minus'][i])}${label}<em>${rows.filter(r=>!k||r.trang_thai===k).length}</em></button>`).join('')}</div>
  <div class="panel"><section><h2>Danh sách điểm danh</h2><label class="search">${icon('search')}<input type="search" placeholder="Tìm tên hoặc mã sinh viên" aria-label="Tìm sinh viên"></label></section>
  <div class="scroll"><table><thead><tr><th>Sinh viên</th><th>Mã sinh viên</th><th>Đầu giờ</th><th>Cuối giờ</th><th>Trạng thái</th><th></th></tr></thead><tbody></tbody></table></div></div>`:'<p>Chưa có ca học được phân công.</p>'}</article>`
+ if(profile.admin){
+ $('article').insertAdjacentHTML('beforebegin','<nav><button aria-pressed="true">Sổ điểm danh</button><button id="students">Sinh viên</button></nav>')
+ $('nav button').onclick=()=>refresh(session?.id)
+ $('#students').onclick=()=>students({esc,notice,dialog})
+ }
  $('#reload').onclick=()=>refresh(session?.id)
  if(!demo){
  $('#logout').onclick=async()=>{try{await db.auth.signOut({scope:'local'})}finally{location.reload()}}
@@ -102,6 +153,6 @@ function openForm(row,move){
  }
 }
 if(demo)refresh()
-else if(db)login()
+else if(db)startAuth()
 else main.textContent='Thiếu URL hoặc khóa công khai Supabase.'
 

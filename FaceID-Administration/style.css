@@ -70,3 +70,24 @@ td:nth-child(4):before{content:'Cuối giờ '}
 td:nth-child(5){grid-column:2;grid-row:1}
 td:last-child{grid-column:3;grid-row:1}
 }
+nav{display:flex;margin:20px auto 0;width:min(90%,1140px);border-bottom:1px solid #cad6df}
+nav button{background:none;border:0;border-radius:0;color:#526578;padding:14px 20px}
+nav [aria-pressed=true]{box-shadow:inset 0 -3px #076f64;color:#076f64}
+.directory>section{flex-wrap:wrap;margin-bottom:22px}
+.directory h1,.directory select{margin-right:auto}
+.directory p{text-align:center;padding:32px;color:#526578}
+.directory td button{display:inline-flex}
+.directory [data-delete]{color:#ae3448}
+.directory input{width:min(100%,320px)}
+.directory select{max-width:100%}
+.directory td{white-space:normal;overflow-wrap:anywhere}
+dialog{overflow-wrap:anywhere;max-height:92dvh}
+dialog form,dialog label{min-width:0}
+@media(max-width:600px){
+.directory h1{width:100%}
+.directory td:nth-child(3):before{content:'Lớp '}
+.directory td:nth-child(4):before{content:'Khóa '}
+.directory td:last-child{grid-row:4;grid-column:1/-1}
+.directory td:nth-child(5){grid-column:2/-1}
+.directory tr{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 0}
+}

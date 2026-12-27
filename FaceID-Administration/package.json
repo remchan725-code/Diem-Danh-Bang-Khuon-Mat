@@ -4,6 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "test:auth": "node qa-auth.js",
     "test": "node smoke.js",
     "dev": "vite",
     "build": "vite build"

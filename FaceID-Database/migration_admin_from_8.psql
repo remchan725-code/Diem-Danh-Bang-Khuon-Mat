@@ -87,4 +87,8 @@ GRANT EXECUTE ON FUNCTION current_user_role(), is_dev_admin(), giang_vien_co_lop
     current_sinh_vien_id(), sinh_vien_thuoc_lop(int), giang_vien_phu_trach_sinh_vien(int)
     TO authenticated;
 \ir admin_functions.sql
+REVOKE EXECUTE ON FUNCTION public.sync_sinhvien_primary_class() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.v_sinh_vien_an_toan, public.v_yeu_cau_khuon_mat_an_toan FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.v_sinh_vien_an_toan, public.v_yeu_cau_khuon_mat_an_toan TO authenticated;
+\ir student_admin.sql
 COMMIT;
