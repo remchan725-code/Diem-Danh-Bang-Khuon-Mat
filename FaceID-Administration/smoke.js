@@ -36,6 +36,18 @@ try{
  await page.click('.primary')
  await page.waitForSelector('dialog',{state:'hidden'})
  assert.match(await page.locator('#sessions option:checked').textContent(),/16:45/)
+ await page.click('#classroom')
+ await page.click('#addClass')
+ await page.fill('dialog input','CNTT 02')
+ await page.click('dialog .primary')
+ await page.waitForSelector('[data-class="2"]')
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+ await page.click('#students')
+ await page.click('[data-enroll="1"]')
+ await page.selectOption('dialog select','2')
+ await page.click('dialog .primary')
+ await page.selectOption('.directory select','2')
+ assert.match(await page.locator('tbody').innerText(),/CNTT 02/)
  console.log(width,'OK')
  }
 }finally{await browser?.close();await server.close()}

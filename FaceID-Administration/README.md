@@ -49,7 +49,7 @@ trong nguoidunghethong để xem sổ điểm danh. Không đưa .env.local vào
 
 Đăng nhập bằng dev_admin và chọn Sinh viên. Nếu chưa có lớp, dùng Thêm lớp.
 Nhập mã sinh viên duy nhất, họ tên, lớp chính và khóa (tùy chọn). Tìm kiếm hỗ trợ
-tên không dấu. Bộ lọc lớp dùng lớp chính. Cột khuôn mặt chỉ hiển thị trạng thái có
+tên không dấu. Bộ lọc lớp tính cả lớp chính và lớp học phần. Cột khuôn mặt chỉ hiển thị trạng thái có
 dữ liệu vector, không xác nhận chất lượng mẫu hay khả năng chống giả mạo.
 
 Mã sinh viên được giữ cố định. Đổi lớp chính vẫn giữ liên kết lớp học phần cũ,
@@ -61,6 +61,20 @@ Migration tổng migration_admin_from_8.psql đã nạp student_admin.sql.
 Với hệ thống đã có 13 bảng quản trị theo migration cũ, chạy riêng student_admin.sql.
 Dùng npm run test:auth để thử với dữ liệu tạm. Danh sách mẫu trong chế độ demo
 độc lập với sổ điểm danh mẫu.
+
+## Lớp học và ghi danh
+
+Tab Lớp học hiển thị số sinh viên ghi danh, số ca và giảng viên đang hoạt động.
+Quản trị viên có thể tạo lớp, đổi tên (tối đa 25 ký tự) và xóa sau khi xác nhận.
+Lớp có sinh viên, ghi danh, ca học hoặc phân công không thể xóa.
+
+Trong Sinh viên, chọn Lớp học trên dòng cần sửa để ghi danh hoặc hủy lớp phụ.
+Lớp chính được bảo vệ. Hủy ghi danh giữ lịch sử điểm danh và có thể thay đổi
+quyền xem hồ sơ của giảng viên. Giảng viên chỉ đọc các lớp được phân công và
+sinh viên thuộc các lớp đó. Lớp ngoài phạm vi phụ trách không hiện trong danh sách.
+
+Hệ thống đã có migration giảng viên cần nạp FaceID-Database/class_admin.sql
+trước khi cập nhật Web Admin. Migration tổng đã bao gồm tệp này.
 
 ## Vercel production
 

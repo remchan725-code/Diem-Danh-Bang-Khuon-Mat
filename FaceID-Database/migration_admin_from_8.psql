@@ -92,4 +92,5 @@ REVOKE ALL ON public.v_sinh_vien_an_toan, public.v_yeu_cau_khuon_mat_an_toan FRO
 GRANT SELECT ON public.v_sinh_vien_an_toan, public.v_yeu_cau_khuon_mat_an_toan TO authenticated;
 \ir student_admin.sql
 \ir teacher_admin.sql
+\ir class_admin.sql
 COMMIT;

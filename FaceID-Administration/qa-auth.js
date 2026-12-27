@@ -93,12 +93,26 @@ try{
  }
  await page.goto(server.resolvedUrls.local[0])
  await login('teacher')
- assert.equal(await page.locator('#students').count(),0)
+ await page.click('#classroom')
+ await page.waitForSelector('[data-class="1"]')
+ assert.equal(await page.locator('[data-class]').count(),1)
+ assert.equal(await page.locator('#addClass,[data-action]').count(),0)
+ await page.click('#students')
+ await page.getByText('SV1',{exact:true}).waitFor()
+ assert.equal(await page.locator('tbody tr').count(),1)
+ assert.equal(await page.locator('#newStudent,[data-edit],[data-enroll]').count(),0)
+ await page.click('nav button:first-child')
+ await page.waitForSelector('#sessions')
  assert.equal(await page.locator('#teachers').count(),0)
  sql(`BEGIN;
  SELECT set_config('request.jwt.claims',json_build_object('sub',id)::text,true)
  FROM auth.users WHERE email='teacher@example.com';
  SET LOCAL ROLE authenticated;
+ DO $$ BEGIN
+   PERFORM public.rpc_quan_ly_lop('GHI_DANH',1,null,2);
+   RAISE EXCEPTION 'Teacher enrollment unexpectedly succeeded';
+ EXCEPTION WHEN insufficient_privilege THEN NULL;
+ END $$;
  DO $$ BEGIN
    PERFORM public.rpc_quan_ly_sinh_vien('THEM_LOP',p_ho_ten=>'Denied');
    RAISE EXCEPTION 'Teacher write unexpectedly succeeded';
@@ -225,7 +239,50 @@ try{
  await submitTeacher()
  assert.equal(scope(),'')
  assert.equal(sql(`SELECT count(*) FROM nhatkyquantri WHERE nguoi_thuc_hien='${admin}' AND doi_tuong_id='${uid}'`),'6')
- console.log('Auth, RLS, RPC, students, teachers and audit OK')
+ await page.click('#classroom')
+ await page.waitForSelector('[data-class="1"]')
+ assert.match(await page.locator('[data-class="1"]').innerText(),/1 sinh viên · 1 ca học/)
+ await page.click('[data-class="1"] [data-action=XOA_LOP]')
+ await page.click('dialog .primary')
+ await page.waitForSelector('dialog small:not(:empty)')
+ await page.keyboard.press('Escape')
+ async function confirmClass(){
+  await page.click('dialog .primary')
+  await page.waitForSelector('dialog',{state:'hidden'})
+  await page.waitForSelector('.classList')
+ }
+ await page.click('#addClass')
+ await page.fill('dialog input','QA4')
+ await confirmClass()
+ await page.click('[data-class="4"] [data-action=SUA_LOP]')
+ await page.fill('dialog input','QA4B')
+ await confirmClass()
+ await page.getByText('QA4B',{exact:true}).waitFor()
+ await page.click('#students')
+ async function toggleGroup(){
+  await page.click('[data-enroll="1"]')
+  assert.equal(await page.locator('dialog option[value="1"]').count(),0)
+  await page.selectOption('dialog select','4')
+  await page.click('dialog .primary')
+  await page.waitForSelector('dialog',{state:'hidden'})
+  await page.waitForSelector('[data-enroll="1"]')
+ }
+ await toggleGroup()
+ await page.selectOption('.directory select','4')
+ assert.equal(await page.locator('tbody tr').count(),1)
+ assert.match(await page.locator('tbody').innerText(),/QA4B/)
+ assert.equal(asUser(admin,"select rpc_quan_ly_lop('GHI_DANH',4,null,1)"),'f')
+ asUser(admin,`DO $$ BEGIN
+   PERFORM rpc_quan_ly_lop('HUY_GHI_DANH',1,null,1);
+   RAISE EXCEPTION 'Primary class removed';
+ EXCEPTION WHEN invalid_parameter_value THEN NULL; END $$`)
+ await toggleGroup()
+ await page.click('#classroom')
+ await page.click('[data-class="4"] [data-action=XOA_LOP]')
+ await confirmClass()
+ assert.equal(sql('SELECT count(*) FROM lophoc WHERE id=4'),'0')
+ assert.equal(sql('SELECT count(*) FROM nhatkyquantri'),'17')
+ console.log('Auth, RLS, RPC, students, teachers, classes, enrollment and audit OK')
 }finally{
  try{
  await browser?.close()

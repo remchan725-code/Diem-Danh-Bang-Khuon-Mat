@@ -88,6 +88,7 @@ const time=t=>t?.slice(0,5)||'—'
 const name=r=>r.sinhvien?.ho_ten||'Sinh viên #'+r.sinh_vien_id
 import {students} from './students'
 import {teachers} from './teachers'
+import {classroom} from './classroom'
 function render(){
  filter=query=''
  main.innerHTML=`<header>${brand}<span>${demo?'Dữ liệu mẫu':profile.admin?'Quản trị viên':'Giảng viên'}</span><b>${esc(profile.ho_ten)}</b>
@@ -98,15 +99,15 @@ function render(){
  <div class="stats">${Object.entries({'':'Bản ghi',...labels}).map(([k,label],i)=>`<button data-filter="${k}">${icon(['users','check','clock','minus'][i])}${label}<em>${rows.filter(r=>!k||r.trang_thai===k).length}</em></button>`).join('')}</div>
  <div class="panel"><section><h2>Danh sách điểm danh</h2><label class="search">${icon('search')}<input type="search" placeholder="Tìm tên hoặc mã sinh viên" aria-label="Tìm sinh viên"></label></section>
  <div class="scroll"><table><thead><tr><th>Sinh viên</th><th>Mã sinh viên</th><th>Đầu giờ</th><th>Cuối giờ</th><th>Trạng thái</th><th></th></tr></thead><tbody></tbody></table></div></div>`:'<p>Chưa có ca học được phân công.</p>'}</article>`
- if(profile.admin){
- $('article').insertAdjacentHTML('beforebegin','<nav><button aria-pressed="true">Sổ điểm danh</button><button id="students">Sinh viên</button></nav>')
+ {
+ $('article').insertAdjacentHTML('beforebegin','<nav><button aria-pressed="true">Sổ điểm danh</button><button id="classroom">Lớp học</button><button id="students">Sinh viên</button></nav>')
  $('nav button').onclick=()=>refresh(session?.id)
- $('nav').insertAdjacentHTML('beforeend','<button id="teachers">Giảng viên</button>')
- for(const [id,show] of Object.entries({students,teachers})){
+ if(profile.admin)$('nav').insertAdjacentHTML('beforeend','<button id="teachers">Giảng viên</button>')
+ for(const [id,show] of Object.entries(profile.admin?{students,teachers,classroom}:{students,classroom})){
   $('#'+id).onclick=()=>{
    document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',b.id===id))
    $('article').replaceWith(document.createElement('article'))
-   show({esc,notice,dialog})
+   show({esc,notice,dialog,admin:profile.admin})
   }
  }
  }

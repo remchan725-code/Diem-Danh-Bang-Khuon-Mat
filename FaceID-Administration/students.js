@@ -1,7 +1,6 @@
 import {db,demo,pages,read} from './data'
 
-const classes=[{id:1,ten_lop:'CNTT 01'}]
-const sample=[{id:1,ma_sv:'SV24001',ho_ten:'Nguyễn Minh Anh',lop_id:1,khoa:'K24',co_vector_khuon_mat:true}]
+import {classes,sample,enrollment} from './classroom'
 let nextId=2
 async function save(action,fields){
  if(!demo){
@@ -12,22 +11,25 @@ async function save(action,fields){
  const {p_id:id,p_ma_sv:ma_sv,p_ho_ten:ho_ten,p_lop_id:lop_id,p_khoa:khoa}=fields
  if(action==='THEM_LOP'){
   if(classes.some(c=>c.ten_lop.toLowerCase()===ho_ten.toLowerCase()))throw {code:'23505'}
-  classes.push({id:nextId++,ten_lop:ho_ten})
+  classes.push({id:Math.max(0,...classes.map(c=>c.id))+1,ten_lop:ho_ten})
   return
  }
  const row=sample.find(s=>s.id===id)
  if(action==='XOA_SV'){
-  if(row.co_vector_khuon_mat)throw {code:'23503'}
+  if(row.co_vector_khuon_mat||row.groups.size>1)throw {code:'23503'}
   sample.splice(sample.indexOf(row),1)
- }else if(row)Object.assign(row,{ho_ten,lop_id,khoa})
+ }else if(row){
+  row.groups.add(lop_id)
+  Object.assign(row,{ho_ten,lop_id,khoa})
+ }
  else{
   if(sample.some(s=>s.ma_sv===ma_sv))throw {code:'23505'}
-  sample.push({id:nextId++,ma_sv,ho_ten,lop_id,khoa})
+  sample.push({id:nextId++,ma_sv,ho_ten,lop_id,khoa,groups:new Set([lop_id])})
  }
 }
 
 export async function students(ctx){
- const {esc,notice,dialog}=ctx
+ const {esc,notice,dialog,admin}=ctx
  const root=document.querySelector('article')
  const $=s=>root.querySelector(s)
  const nav=document.querySelector('nav')
@@ -35,11 +37,12 @@ export async function students(ctx){
  nav.querySelector('#students').setAttribute('aria-pressed',true)
  root.className='directory'
  root.innerHTML='<p>Đang tải danh sách…</p>'
- let list,groups
+ let list,groups,links
  try{
-  ;[list,groups]=demo?[sample,classes]:await Promise.all([
+  ;[list,groups,links]=demo?[sample,classes,[]]:await Promise.all([
    pages('v_sinh_vien_an_toan','id,ma_sv,ho_ten,lop_id,khoa,co_vector_khuon_mat'),
-   pages('lophoc','id,ten_lop')
+   pages('lophoc','id,ten_lop'),
+   pages('lophoc_sinhvien','id,lop_id,sinh_vien_id')
   ])
  }catch{
   root.textContent='Không tải được danh sách. Chọn lại mục Sinh viên để thử lại.'
@@ -47,6 +50,9 @@ export async function students(ctx){
  }
  if(!root.isConnected)return
  const names=new Map(groups.map(c=>[c.id,c.ten_lop]))
+ const byId=new Map(list.map(r=>[r.id,r]))
+ if(!demo)for(const row of list)row.groups=new Set(names.has(row.lop_id)?[row.lop_id]:[])
+ for(const link of links)byId.get(link.sinh_vien_id)?.groups.add(link.lop_id)
  const options=groups.map(c=>`<option value="${c.id}">${esc(c.ten_lop)}</option>`).join('')
  root.innerHTML=`<section><h1>Sinh viên</h1><button id="newClass">Thêm lớp</button>
  <button class="primary" id="newStudent" ${groups.length?'':'disabled'}>Thêm sinh viên</button></section>
@@ -57,19 +63,28 @@ export async function students(ctx){
  const normalize=value=>value.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').replaceAll('đ','d')
  function draw(){
   const term=normalize($('input').value.trim())
-  const rows=list.filter(r=>(!$('select').value||r.lop_id===Number($('select').value))&&normalize(r.ho_ten+' '+r.ma_sv).includes(term))
+  const rows=list.filter(r=>(!$('select').value||r.groups.has(Number($('select').value)))&&normalize(r.ho_ten+' '+r.ma_sv).includes(term))
   $('#total').textContent=rows.length+' sinh viên'
   $('p').hidden=!!rows.length
   $('p').textContent=!groups.length?'Thêm lớp đầu tiên để bắt đầu nhập sinh viên.':list.length?'Không tìm thấy sinh viên phù hợp.':'Chưa có sinh viên.'
-  $('tbody').innerHTML=rows.map(r=>`<tr><td><b>${esc(r.ho_ten)}</b></td><td>${esc(r.ma_sv)}</td><td>${esc(names.get(r.lop_id))}</td><td>${esc(r.khoa||'—')}</td>
+  $('tbody').innerHTML=rows.map(r=>`<tr><td><b>${esc(r.ho_ten)}</b></td><td>${esc(r.ma_sv)}</td><td>${[...r.groups].filter(id=>names.has(id)).map(id=>esc(names.get(id))+(id===r.lop_id?' (chính)':'')).join(', ')}</td><td>${esc(r.khoa||'—')}</td>
   <td>${r.co_vector_khuon_mat?'<span class="co_mat">Đã đăng ký</span>':'Chưa đăng ký'}</td>
-  <td><button data-edit="${r.id}">Sửa</button><button data-delete="${r.id}">Xóa</button></td></tr>`).join('')
+  ${admin?`<td><button data-enroll="${r.id}">Lớp học</button><button data-edit="${r.id}">Sửa</button><button data-delete="${r.id}">Xóa</button></td>`:''}</tr>`).join('')
  }
  $('input').oninput=draw
  $('select').onchange=draw
+ root.querySelectorAll('th')[2].textContent='Lớp học'
+ if(!admin){
+  $('#newClass').remove()
+  $('#newStudent').remove()
+  $('th:last-child').remove()
+  draw()
+  return
+ }
  $('#newClass').onclick=()=>form('THEM_LOP','Thêm lớp')
  $('#newStudent').onclick=()=>form('THEM_SV','Thêm sinh viên')
  $('tbody').onclick=e=>{
+  if(e.target.dataset.enroll)return enrollment(ctx,byId.get(Number(e.target.dataset.enroll)),groups,()=>students(ctx))
   const {edit,delete:remove}=e.target.dataset
   const row=list.find(r=>r.id===Number(edit||remove))
   if(row)form(edit?'SUA_SV':'XOA_SV',edit?'Sửa sinh viên':'Xóa sinh viên',row)
