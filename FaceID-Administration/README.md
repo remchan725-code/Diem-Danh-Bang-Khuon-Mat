@@ -61,3 +61,12 @@ Migration tổng migration_admin_from_8.psql đã nạp student_admin.sql.
 Với hệ thống đã có 13 bảng quản trị theo migration cũ, chạy riêng student_admin.sql.
 Dùng npm run test:auth để thử với dữ liệu tạm. Danh sách mẫu trong chế độ demo
 độc lập với sổ điểm danh mẫu.
+
+## Vercel production
+
+Web Admin chạy tại https://faceid-admin.vercel.app/ trong dự án faceid-admin,
+nhóm to-doi-vibe-code. Đây là bản tĩnh từ dist, không tự đồng bộ Git.
+Build lại bằng npm run build sau khi kiểm tra cấu hình .env.local.
+Chỉ triển khai nội dung dist. Không đặt tệp môi trường hoặc khóa riêng trong dist.
+Khi dùng liên kết đặt mật khẩu, thêm https://faceid-admin.vercel.app/ vào
+Supabase Auth → URL Configuration → Redirect URLs. Giữ URL localhost nếu còn dùng.

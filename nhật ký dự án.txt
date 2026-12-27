@@ -213,3 +213,20 @@ Mục tiêu tiếp theo sau phiên 26/12/2026
 
 - Quản lý sinh viên — Đã xác nhận tài khoản dev_admin có email đã xác thực và từng đăng nhập. Triển khai faceid_admin_student_management trên Supabase Cloud. Kiểm tra quyền thực thi RPC, chặn DELETE trực tiếp từ authenticated. Sau triển khai còn 0 lớp và 0 sinh viên. Không đưa dữ liệu QA lên cloud.
 - Web Admin thêm tab Sinh viên cho admin, tạo lớp, tìm không dấu, lọc lớp chính, thêm/sửa/xóa có điều kiện và ghi nhật ký. Giữ mã cố định và giữ lớp học phần cũ khi chuyển lớp. Docker QA kiểm thử CRUD, trùng mã, chặn xóa khi có điểm danh, audit. Build và smoke 1366/375 đạt. Đã kiểm tra localhost:3000 phục vụ bản build mới.
+
+- Vercel — Triển khai riêng bản build tĩnh Web Admin lên https://faceid-admin.vercel.app/. Edge kiểm tra trang đăng nhập HTTP 200 và Supabase Auth settings HTTP 200 từ production. Không thay đổi dự án FastAPI, không nối tự động Git, chưa kiểm thử thư khôi phục mật khẩu trên tên miền mới.
+
+=== 27/12/2026 | Kiểm tra sau triển khai Web Admin và bàn giao phiên sau ===
+
+Kết quả xác minh lúc 14 giờ (giờ Việt Nam)
+- Vercel CLI xác nhận faceid-admin thuộc nhóm to-doi-vibe-code, production Ready tại https://faceid-admin.vercel.app/. Bản triển khai faceid-admin-do7rqkd9a-to-doi-vibe-code.vercel.app. Đây là bản tĩnh từ FaceID-Administration/dist, chưa tự triển khai theo Git. Dự án FastAPI riêng không nằm trong lần kiểm tra này.
+- Edge tải được màn hình Đăng nhập và Supabase Auth settings (HTTP 200). Hai tệp index-ijYrqbPu.js và index-X6_FiQBr.css trên production khớp từng byte với dist. Chạy lại npm.cmd test trong FaceID-Administration đạt ở 1366 và 375 px với dữ liệu mẫu.
+- Supabase vvholtqyeyvvgcjyfsqq có 13/13 bảng public bật RLS, 32 chính sách và 4 RPC nghiệp vụ cho authenticated, chặn anon. Có 1 quản trị viên hoạt động đã xác nhận email và từng đăng nhập. Hiện có 1 lớp, 1 sinh viên, 0 giảng viên, 0 phân công. Mốc 0 lớp, 0 sinh viên ở trên là số liệu trước đó.
+- Chỉ đọc dữ liệu cloud. Chưa kiểm thử đăng nhập bằng mật khẩu, gửi thư khôi phục hay ghi dữ liệu trên tên miền production trong lần này. Không lưu thông tin cá nhân, mật khẩu hoặc token vào nhật ký.
+
+Việc cần làm lần sau, theo thứ tự
+1. Kiểm tra Supabase Auth > URL Configuration. Đối chiếu Redirect URLs với https://faceid-admin.vercel.app/ và địa chỉ localhost đang dùng. Thử đăng nhập, đăng xuất và đặt lại mật khẩu bằng tài khoản kiểm thử được phép. Xác nhận liên kết trở về đúng tên miền và mật khẩu mới dùng được.
+2. Ưu tiên phát triển Quản lý giảng viên trong FaceID-Administration. Đọc main.js, data.js, students.js, docs/phan_quyen_giang_vien.md và SQL hiện hành. Làm danh sách, tìm kiếm, liên kết tài khoản Auth theo UUID, cập nhật họ tên, khóa và mở khóa. Chỉ dev_admin được thao tác. Ghi NhatKyQuanTri và kiểm tra quyền tại cơ sở dữ liệu. Nếu cần mời tài khoản mới, thực hiện qua dịch vụ phía máy chủ, tuyệt đối không đặt service_role trong Vite.
+3. Hoàn thiện quản lý lớp và PhanCongGiangVien. Chặn phân công trùng, kiểm tra thu hồi quyền và giới hạn lớp được xem. Xác nhận quy tắc giữ lớp học phần cũ khi chuyển lớp chính trước khi đổi logic.
+4. Dùng Docker QA với admin, hai giảng viên và hai lớp. Kiểm tra truy cập chéo lớp, tài khoản bị khóa, bật/tắt quyền sửa và nhật ký. Trong FaceID-Administration chạy npm.cmd run test:auth, npm.cmd test và npm.cmd run build. Sau khi đạt, triển khai lại bản tĩnh và kiểm tra URL production. Không dùng lớp và sinh viên hiện có trên cloud làm dữ liệu thử.
+5. Trước khi đưa dữ liệu sinh trắc học thật vào hệ thống, rà soát cảnh báo Security Advisor, quyền thực thi hàm SECURITY DEFINER và chính sách RLS. Sau đó triển khai duyệt/từ chối đăng ký khuôn mặt, báo cáo điểm danh và tự động hóa triển khai Vercel.
