@@ -1,7 +1,9 @@
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
+from threading import get_ident
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -10,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "FaceID-Backend"))
 sys.path.insert(0, str(ROOT / "FaceID-Client"))
 
+from PyQt6.QtTest import QTest
 from fastapi.testclient import TestClient
 from psycopg2 import errors as pg_errors
 
@@ -156,13 +159,25 @@ class ClientExportErrorTests(unittest.TestCase):
         screen.combo_lop.addItem("CNTT 01", 1)
         screen.combo_lop.blockSignals(False)
 
+        caller_threads = []
+
+        def fake_chuyen_can(_lop_id):
+            caller_threads.append(get_ident())
+            raise RuntimeError("Phiên hết hạn, vui lòng đăng nhập lại")
+
         with patch.object(
             ui.api_client,
             "chuyen_can",
-            side_effect=RuntimeError("Phiên hết hạn, vui lòng đăng nhập lại"),
+            side_effect=fake_chuyen_can,
             create=True,
         ), patch.object(ui.QMessageBox, "warning") as warn:
             screen.xuat_chuyen_can()
+            deadline = time.monotonic() + 3
+            while screen.co_tac_vu_dang_chay() and time.monotonic() < deadline:
+                QTest.qWait(10)
 
+        self.assertFalse(screen.co_tac_vu_dang_chay())
+        self.assertEqual(len(caller_threads), 1)
+        self.assertNotEqual(caller_threads[0], get_ident())
         warn.assert_called_once()
         self.assertIn("Phiên hết hạn", warn.call_args[0][2])

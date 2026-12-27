@@ -27,28 +27,105 @@ else:
     import api_client
 from camera_worker import CameraWorker, lay_danh_sach_camera
 
+
+MA_LOI_ANH = {"anh_mo", "anh_loi", "khong_ro_mat", "nhieu_mat"}
+
+MAU_PHAN_HOI = {
+    "thanh_cong": "#1b7f3a",
+    "tu_choi": "#c92a2a",
+    "anh_loi": "#b45309",
+    "loi_he_thong": "#c92a2a",
+    "trung_tinh": "#334155",
+}
+
+
+def phan_loai_phan_hoi_quet(
+    ket_qua: dict | None = None,
+    loi: str | None = None,
+) -> tuple[str, str]:
+    """Chuẩn hóa thông báo quét mặt thành 3 trạng thái rõ ràng theo yêu cầu GVHD 19/11."""
+    if loi:
+        lowered = loi.lower()
+        if any(tu in lowered for tu in ("ảnh không hợp lệ", "ảnh mờ", "chưa rõ", "ảnh bị lỗi", "mờ")):
+            return ("anh_loi", f"Ảnh bị lỗi, mờ hoặc chưa rõ: {loi}")
+        return ("loi_he_thong", f"Lỗi: {loi}")
+
+    if not ket_qua:
+        return ("anh_loi", "Ảnh bị lỗi, mờ hoặc chưa rõ khuôn mặt. Vui lòng đứng thẳng, đủ sáng.")
+
+    cac_mat = ket_qua.get("ket_qua") or []
+    if not cac_mat:
+        return ("anh_loi", "Không phát hiện khuôn mặt rõ ràng. Vui lòng đứng thẳng, đủ sáng.")
+
+    da_nhan = [r for r in cac_mat if r.get("nhan_dien")]
+    if da_nhan:
+        chi_tiet = []
+        for r in da_nhan:
+            trang_thai = (
+                "đã có trong hàng chờ"
+                if r.get("ket_qua") == "da_vao_hang_cho"
+                else "đã vào hàng chờ"
+            )
+            khoang_cach = r.get("khoang_cach")
+            kc_str = f", kc={khoang_cach}" if khoang_cach is not None else ""
+            chi_tiet.append(f"{r['ho_ten']} ({trang_thai}{kc_str})")
+        return ("thanh_cong", "Điểm danh thành công: " + ", ".join(chi_tiet))
+
+    if any(r.get("ket_qua") in MA_LOI_ANH for r in cac_mat):
+        return ("anh_loi", "Ảnh bị lỗi, mờ hoặc chưa rõ khuôn mặt. Vui lòng đứng thẳng, đủ sáng.")
+
+    return ("tu_choi", "Không xác nhận được (người lạ hoặc không thuộc lớp).")
+
+
+class ApiTaskWorker(QThread):
+    """Chạy lời gọi mạng/API trên luồng nền để không làm đơ giao diện PyQt6."""
+
+    def __init__(self, parent, fn, *args, **kwargs):
+        super().__init__(parent)
+        self._fn = fn
+        self._args = args
+        self._kwargs = kwargs
+        self.result = None
+        self.error = None
+
+    def run(self):
+        try:
+            self.result = self._fn(*self._args, **self._kwargs)
+        except Exception as exc:
+            self.error = exc
+
+
+def _thong_bao_dong_neu_cho(widget: QWidget):
+    win = widget.window()
+    if hasattr(win, "_thu_dong_neu_dang_cho"):
+        win._thu_dong_neu_dang_cho()
+
+
 class ManHinhBatDauCa(QWidget):
     def __init__(self, chuyen_man_hinh, debug: bool = DEBUG):
         super().__init__()
         self.chuyen_man_hinh = chuyen_man_hinh
         self.debug = debug
+        self._tac_vu_dang_chay: set[QThread] = set()
+        self._lop_worker = None
+        self._ca_worker = None
+        self._export_worker = None
+        self._ca_request_seq = 0
         layout = QVBoxLayout(self)
 
         layout.addWidget(QLabel("Chọn lớp"))
         self.combo_lop = QComboBox()
         layout.addWidget(self.combo_lop)
-        if not USE_MOCK:
-            bao_cao = QPushButton("Xuất chuyên cần theo lớp (CSV)")
-            bao_cao.clicked.connect(self.xuat_chuyen_can)
-            layout.addWidget(bao_cao)
+        self.bao_cao = QPushButton("Xuất chuyên cần theo lớp (CSV)")
+        self.bao_cao.clicked.connect(self.xuat_chuyen_can)
+        layout.addWidget(self.bao_cao)
 
         layout.addWidget(QLabel("Chọn ca học"))
         self.combo_ca = QComboBox()
         layout.addWidget(self.combo_ca)
 
         self.phuong_thuc = QComboBox()
-        if not USE_MOCK:
-            self.phuong_thuc.addItem("Mã sinh viên", "ma_sv")
+        self.phuong_thuc.addItem("Mã sinh viên", "ma_sv")
         self.phuong_thuc.addItem("Camera", "camera")
         layout.addWidget(self.phuong_thuc)
 
@@ -57,45 +134,88 @@ class ManHinhBatDauCa(QWidget):
         self.phuong_thuc.currentIndexChanged.connect(self.doi_phuong_thuc)
         self.doi_phuong_thuc()
 
-        nut_bat_dau = QPushButton("Bắt đầu điểm danh")
-        nut_bat_dau.clicked.connect(self.bat_dau)
-        layout.addWidget(nut_bat_dau)
+        self.nut_bat_dau = QPushButton("Bắt đầu điểm danh")
+        self.nut_bat_dau.clicked.connect(self.bat_dau)
+        layout.addWidget(self.nut_bat_dau)
+
+        self.nhan_trang_thai = QLabel("")
+        layout.addWidget(self.nhan_trang_thai)
 
         layout.addWidget(QLabel(
-            "Đăng ký và quản lý sinh viên sẽ được thực hiện trên web quản trị; "
-            "tính năng web chưa được tích hợp."
+            "Quản lý lớp học, sinh viên và phân công giảng viên thực hiện trên "
+            "Web quản trị (FaceID Admin)."
         ))
 
-        nut_tai_lai = QPushButton("Tải lại danh sách (Thử kết nối lại)")
-        nut_tai_lai.clicked.connect(self.tai_lai_toan_bo)
-        layout.addWidget(nut_tai_lai)
+        self.nut_tai_lai = QPushButton("Tải lại danh sách (Thử kết nối lại)")
+        self.nut_tai_lai.clicked.connect(self.tai_lai_toan_bo)
+        layout.addWidget(self.nut_tai_lai)
 
         self.combo_lop.currentIndexChanged.connect(self.doi_lop)
 
+    def co_tac_vu_dang_chay(self) -> bool:
+        return bool(self._tac_vu_dang_chay)
+
+    def huy_yeu_cau_cho(self):
+        self._ca_request_seq += 1
+
+    def nap_danh_sach_lop(self, danh_sach: list):
+        self.combo_lop.blockSignals(True)
+        self.combo_lop.clear()
+        for lop in danh_sach:
+            self.combo_lop.addItem(lop["ten_lop"], lop["id"])
+        self.combo_lop.blockSignals(False)
+        self.combo_ca.clear()
+        if danh_sach:
+            self.doi_lop()
+
     def xuat_chuyen_can(self):
+        if self._export_worker is not None:
+            return
         lop_id = self.combo_lop.currentData()
         if lop_id is None:
             return
-        try:
-            rows = api_client.chuyen_can(lop_id)
+        self.bao_cao.setEnabled(False)
+        self.nhan_trang_thai.setText("Đang tải dữ liệu chuyên cần…")
+        worker = ApiTaskWorker(self, api_client.chuyen_can, lop_id)
+        self._export_worker = worker
+        self._tac_vu_dang_chay.add(worker)
+
+        def xong():
+            self._tac_vu_dang_chay.discard(worker)
+            if self._export_worker is worker:
+                self._export_worker = None
+            self.bao_cao.setEnabled(True)
+            self.nhan_trang_thai.setText("")
+            worker.deleteLater()
+            if getattr(self.window(), "_cho_dong", False):
+                _thong_bao_dong_neu_cho(self)
+                return
+            if worker.error is not None:
+                QMessageBox.warning(self, "Không thể xuất chuyên cần", str(worker.error))
+                return
+            rows = worker.result
             if not rows:
                 QMessageBox.information(self, "Chuyên cần", "Lớp chưa có kết quả đã chốt.")
                 return
             path, _ = QFileDialog.getSaveFileName(self, "Xuất chuyên cần", f"lop_{lop_id}.csv", "CSV (*.csv)")
             if not path:
                 return
-            with open(path, "w", encoding="utf-8-sig", newline="") as file:
-                writer = csv.writer(file)
-                writer.writerow(["Lớp", "Mã SV", "Họ tên", "Số buổi", "Có mặt", "Trễ", "Vắng", "Tỷ lệ (%)"])
-                for sv in rows:
-                    writer.writerow([lop_id, csv_text(sv["ma_sv"]), csv_text(sv["ho_ten"]),
-                                     sv["tong"], sv["co_mat"], sv["tre"], sv["vang"], sv["ty_le"]])
-                tong = sum(s["tong"] for s in rows)
-                vang = sum(s["vang"] for s in rows)
-                writer.writerow([lop_id, "", "Tổng lượt", tong, sum(s["co_mat"] for s in rows),
-                                 sum(s["tre"] for s in rows), vang, round(100 * (tong - vang) / tong, 2)])
-        except (OSError, ValueError, RuntimeError) as e:
-            QMessageBox.warning(self, "Không thể xuất chuyên cần", str(e))
+            try:
+                with open(path, "w", encoding="utf-8-sig", newline="") as file:
+                    writer = csv.writer(file)
+                    writer.writerow(["Lớp", "Mã SV", "Họ tên", "Số buổi", "Có mặt", "Trễ", "Vắng", "Tỷ lệ (%)"])
+                    for sv in rows:
+                        writer.writerow([lop_id, csv_text(sv["ma_sv"]), csv_text(sv["ho_ten"]),
+                                         sv["tong"], sv["co_mat"], sv["tre"], sv["vang"], sv["ty_le"]])
+                    tong = sum(s["tong"] for s in rows)
+                    vang = sum(s["vang"] for s in rows)
+                    writer.writerow([lop_id, "", "Tổng lượt", tong, sum(s["co_mat"] for s in rows),
+                                     sum(s["tre"] for s in rows), vang, round(100 * (tong - vang) / tong, 2)])
+            except (OSError, ValueError, RuntimeError) as e:
+                QMessageBox.warning(self, "Không thể xuất chuyên cần", str(e))
+
+        worker.finished.connect(xong)
+        worker.start()
 
     def doi_phuong_thuc(self):
         use_camera = self.phuong_thuc.currentData() == "camera"
@@ -116,24 +236,47 @@ class ManHinhBatDauCa(QWidget):
         except Exception:
             self.combo_camera.addItem("Camera 0 (Mặc định)", 0)
 
-    def tai_danh_sach_lop(self):
-        try:
-            danh_sach = api_client.lay_danh_sach_lop()
-            self.combo_lop.clear()
-            for lop in danh_sach:
-                self.combo_lop.addItem(lop["ten_lop"], lop["id"])
-            return True
-        except Exception as e:
-            self.combo_lop.clear()
-            self.combo_ca.clear()
-            QMessageBox.warning(
-                self,
-                "Lỗi kết nối Backend API",
-                f"Không thể kết nối đến Backend API ({api_client.BASE_URL}).\n\n"
-                f"Chi tiết: {e}\n\nKiểm tra dịch vụ và cấu hình BACKEND_API_BASE_URL.",
-            )
+    def tai_danh_sach_lop(self, on_done=None):
+        if self._lop_worker is not None:
+            return
+        self.nut_tai_lai.setEnabled(False)
+        self.nut_bat_dau.setEnabled(False)
+        self.nhan_trang_thai.setText("Đang tải danh sách lớp…")
+        worker = ApiTaskWorker(self, api_client.lay_danh_sach_lop)
+        self._lop_worker = worker
+        self._tac_vu_dang_chay.add(worker)
 
-            return False
+        def xong():
+            self._tac_vu_dang_chay.discard(worker)
+            if self._lop_worker is worker:
+                self._lop_worker = None
+            self.nut_tai_lai.setEnabled(True)
+            self.nut_bat_dau.setEnabled(True)
+            self.nhan_trang_thai.setText("")
+            worker.deleteLater()
+            if getattr(self.window(), "_cho_dong", False):
+                _thong_bao_dong_neu_cho(self)
+                return
+            if worker.error is not None:
+                self.combo_lop.blockSignals(True)
+                self.combo_lop.clear()
+                self.combo_lop.blockSignals(False)
+                self.combo_ca.clear()
+                QMessageBox.warning(
+                    self,
+                    "Lỗi kết nối Backend API",
+                    f"Không thể kết nối đến Backend API ({api_client.BASE_URL}).\n\n"
+                    f"Chi tiết: {worker.error}\n\nKiểm tra dịch vụ và cấu hình BACKEND_API_BASE_URL.",
+                )
+                if on_done:
+                    on_done(False)
+                return
+            self.nap_danh_sach_lop(worker.result)
+            if on_done:
+                on_done(True)
+
+        worker.finished.connect(xong)
+        worker.start()
 
     def tai_lai_toan_bo(self):
         self.tai_danh_sach_lop()
@@ -141,18 +284,36 @@ class ManHinhBatDauCa(QWidget):
 
     def doi_lop(self):
         lop_id = self.combo_lop.currentData()
+        self._ca_request_seq += 1
+        seq = self._ca_request_seq
+        self.combo_ca.clear()
         if lop_id is None:
             return
+        self.nhan_trang_thai.setText("Đang tải danh sách ca học…")
+        worker = ApiTaskWorker(self, api_client.lay_danh_sach_ca, lop_id)
+        self._ca_worker = worker
+        self._tac_vu_dang_chay.add(worker)
 
-        self.combo_ca.clear()
-        try:
-            danh_sach_ca = api_client.lay_danh_sach_ca(lop_id)
-        except Exception as e:
-            QMessageBox.warning(self, "Lỗi kết nối", f"Không thể lấy danh sách ca học: {e}")
-            return
+        def xong():
+            self._tac_vu_dang_chay.discard(worker)
+            if self._ca_worker is worker:
+                self._ca_worker = None
+            worker.deleteLater()
+            if getattr(self.window(), "_cho_dong", False):
+                _thong_bao_dong_neu_cho(self)
+                return
+            if seq != self._ca_request_seq:
+                return
+            self.nhan_trang_thai.setText("")
+            if worker.error is not None:
+                QMessageBox.warning(self, "Lỗi kết nối", f"Không thể lấy danh sách ca học: {worker.error}")
+                return
+            self.combo_ca.clear()
+            for ca in worker.result:
+                self.combo_ca.addItem(f"{ca['ngay']} - {ca['gio_bat_dau']}", ca["id"])
 
-        for ca in danh_sach_ca:
-            self.combo_ca.addItem(f"{ca['ngay']} - {ca['gio_bat_dau']}", ca["id"])
+        worker.finished.connect(xong)
+        worker.start()
 
     def bat_dau(self):
         ca_hoc_id = self.combo_ca.currentData()
@@ -186,6 +347,7 @@ class ManHinhDiemDanhLive(QWidget):
         super().__init__()
         self.chuyen_man_hinh = chuyen_man_hinh
         self.gui_ma_worker = None
+        self._action_worker = None
         self.dong_sau_khi_gui = False
         self.worker = None
         self.ca_hoc_id = None
@@ -208,6 +370,7 @@ class ManHinhDiemDanhLive(QWidget):
         layout.addWidget(self.nut_gui_ma)
 
         self.nhan_ket_qua = QLabel("")
+        self.nhan_ket_qua.setWordWrap(True)
         layout.addWidget(self.nhan_ket_qua)
 
         hang_nut = QHBoxLayout()
@@ -217,29 +380,37 @@ class ManHinhDiemDanhLive(QWidget):
         self.combo_dot.currentIndexChanged.connect(self.chon_dot)
         hang_nut.addWidget(self.combo_dot)
 
-        nut_mo_dot = QPushButton("Mở lượt điểm danh")
-        nut_mo_dot.clicked.connect(self.mo_dot)
-        hang_nut.addWidget(nut_mo_dot)
+        self.nut_mo_dot = QPushButton("Mở lượt điểm danh")
+        self.nut_mo_dot.clicked.connect(self.mo_dot)
+        hang_nut.addWidget(self.nut_mo_dot)
 
-        nut_xem_hang_cho = QPushButton("Xem hàng chờ")
-        nut_xem_hang_cho.clicked.connect(self.xem_hang_cho)
-        hang_nut.addWidget(nut_xem_hang_cho)
+        self.nut_xem_hang_cho = QPushButton("Xem hàng chờ")
+        self.nut_xem_hang_cho.clicked.connect(self.xem_hang_cho)
+        hang_nut.addWidget(self.nut_xem_hang_cho)
 
-        nut_xac_nhan = QPushButton("Xác nhận và đóng lượt")
-        nut_xac_nhan.clicked.connect(self.xac_nhan_dot)
-        hang_nut.addWidget(nut_xac_nhan)
+        self.nut_xac_nhan = QPushButton("Xác nhận và đóng lượt")
+        self.nut_xac_nhan.clicked.connect(self.xac_nhan_dot)
+        hang_nut.addWidget(self.nut_xac_nhan)
         layout.addLayout(hang_nut)
 
-        nut_ket_thuc = QPushButton("Kết thúc ca")
-        nut_ket_thuc.clicked.connect(self.ket_thuc)
-        layout.addWidget(nut_ket_thuc)
+        self.nut_ket_thuc = QPushButton("Kết thúc ca")
+        self.nut_ket_thuc.clicked.connect(self.ket_thuc)
+        layout.addWidget(self.nut_ket_thuc)
+
+    def co_tac_vu_dang_chay(self) -> bool:
+        return self.gui_ma_worker is not None or self._action_worker is not None
+
+    def _dat_thong_bao(self, loai: str, thong_diep: str):
+        mau = MAU_PHAN_HOI.get(loai, MAU_PHAN_HOI["trung_tinh"])
+        self.nhan_ket_qua.setStyleSheet(f"color: {mau}; font-weight: 600;")
+        self.nhan_ket_qua.setText(thong_diep)
 
     def vao_man_hinh(self, ca_hoc_id: int, camera_id: int = 0):
         self.ca_hoc_id = ca_hoc_id
         self.camera_id = camera_id
         self.loai_dot = self.combo_dot.currentData()
         self.cac_khuon_mat_hien_tai = []
-        self.nhan_ket_qua.setText("")
+        self._dat_thong_bao("trung_tinh", "")
         self.ma_sv.clear()
         self.ma_sv.setVisible(camera_id is None)
         self.nut_gui_ma.setVisible(camera_id is None)
@@ -260,7 +431,8 @@ class ManHinhDiemDanhLive(QWidget):
 
     def _xu_ly_loi_worker(self, msg: str):
         self.cac_khuon_mat_hien_tai = []
-        self.nhan_ket_qua.setText(f"Lỗi: {msg}")
+        loai, thong_diep = phan_loai_phan_hoi_quet(None, loi=msg)
+        self._dat_thong_bao(loai, thong_diep)
 
     def cap_nhat_khung_hinh(self, jpeg_bytes: bytes):
         image = QImage()
@@ -268,6 +440,7 @@ class ManHinhDiemDanhLive(QWidget):
 
         painter = QPainter(image)
         but_xanh = QPen(QColor("#2f9e44"), 3)   # nhận diện thành công (chap_nhan)
+        but_cam = QPen(QColor("#d97706"), 3)    # ảnh mờ / chưa rõ
         but_do = QPen(QColor("#e03131"), 3)     # từ chối hoặc không xác định
         phong_chu = QFont()
         phong_chu.setPointSize(14)
@@ -279,9 +452,16 @@ class ManHinhDiemDanhLive(QWidget):
                 continue
             x1, y1, x2, y2 = bbox
             dat_yeu_cau = mat.get("nhan_dien", False)
-            painter.setPen(but_xanh if dat_yeu_cau else but_do)
+            if dat_yeu_cau:
+                painter.setPen(but_xanh)
+                nhan = mat["ho_ten"]
+            elif mat.get("ket_qua") in MA_LOI_ANH:
+                painter.setPen(but_cam)
+                nhan = "Ảnh mờ / chưa rõ"
+            else:
+                painter.setPen(but_do)
+                nhan = "Không xác nhận được"
             painter.drawRect(x1, y1, x2 - x1, y2 - y1)
-            nhan = mat["ho_ten"] if dat_yeu_cau else "Không xác định"
             painter.drawText(x1, max(y1 - 8, 14), nhan)
 
         painter.end()
@@ -294,21 +474,17 @@ class ManHinhDiemDanhLive(QWidget):
     def cap_nhat_ket_qua(self, ket_qua: dict):
         cac_mat = ket_qua.get("ket_qua", [])
         self.cac_khuon_mat_hien_tai = cac_mat
-        dong = [f"{r['ho_ten']} ({r.get('khoang_cach')})"
-                for r in cac_mat if r.get("nhan_dien")]
-        if dong:
-            self.nhan_ket_qua.setText("Vừa nhận diện: " + ", ".join(dong))
-        elif cac_mat:
-            self.nhan_ket_qua.setText("Phát hiện khuôn mặt chưa xác định (từ chối).")
+        loai, thong_diep = phan_loai_phan_hoi_quet(ket_qua)
+        self._dat_thong_bao(loai, thong_diep)
 
     def gui_ma(self):
-        if self.gui_ma_worker is not None:
+        if self.co_tac_vu_dang_chay():
             return
         ma_sv = self.ma_sv.text().strip()
         if not ma_sv:
-            self.nhan_ket_qua.setText("Vui lòng nhập mã sinh viên.")
+            self._dat_thong_bao("anh_loi", "Vui lòng nhập mã sinh viên.")
             return
-        self.nhan_ket_qua.setText("Đang gửi mã điểm danh…")
+        self._dat_thong_bao("trung_tinh", "Đang gửi mã điểm danh…")
         # Giữ nguyên ca và lượt trong lúc chờ phản hồi.
         self.setEnabled(False)
         self.gui_ma_worker = GuiMaWorker(self, self.ca_hoc_id, self.loai_dot, ma_sv)
@@ -318,7 +494,7 @@ class ManHinhDiemDanhLive(QWidget):
     def gui_ma_xong(self):
         worker = self.gui_ma_worker
         self.gui_ma_worker = None
-        self.nhan_ket_qua.setText(worker.message)
+        self._dat_thong_bao("thanh_cong" if worker.success else "tu_choi", worker.message)
         if worker.success:
             self.ma_sv.clear()
         worker.deleteLater()
@@ -326,39 +502,85 @@ class ManHinhDiemDanhLive(QWidget):
         self.ma_sv.setFocus()
         if self.dong_sau_khi_gui:
             self.window().close()
+        else:
+            _thong_bao_dong_neu_cho(self)
+
+    def _chay_hanh_dong_dot(self, trang_thai_cho: str, fn, on_ok, tieu_de_loi: str):
+        if self.co_tac_vu_dang_chay():
+            return
+        self._dat_thong_bao("trung_tinh", trang_thai_cho)
+        self.setEnabled(False)
+        worker = ApiTaskWorker(self, fn)
+        self._action_worker = worker
+
+        def xong():
+            self._action_worker = None
+            worker.deleteLater()
+            self.setEnabled(True)
+            if self.dong_sau_khi_gui or getattr(self.window(), "_cho_dong", False):
+                _thong_bao_dong_neu_cho(self)
+                return
+            if worker.error is not None:
+                self._dat_thong_bao("loi_he_thong", f"{tieu_de_loi}: {worker.error}")
+                QMessageBox.critical(self, tieu_de_loi, str(worker.error))
+                return
+            on_ok(worker.result)
+
+        worker.finished.connect(xong)
+        worker.start()
 
     def chon_dot(self):
         self.loai_dot = self.combo_dot.currentData()
 
     def mo_dot(self):
-        try:
-            api_client.mo_dot_diem_danh(self.ca_hoc_id, self.loai_dot)
-            self.nhan_ket_qua.setText(f"Đã mở lượt {self.combo_dot.currentText().lower()}.")
-        except Exception as e:
-            QMessageBox.critical(self, "Không thể mở lượt", str(e))
+        ten_dot = self.combo_dot.currentText().lower()
+        ca_id, loai = self.ca_hoc_id, self.loai_dot
+        self._chay_hanh_dong_dot(
+            f"Đang mở lượt {ten_dot}…",
+            lambda: api_client.mo_dot_diem_danh(ca_id, loai),
+            lambda _: self._dat_thong_bao("thanh_cong", f"Đã mở lượt {ten_dot}."),
+            "Không thể mở lượt",
+        )
 
     def xem_hang_cho(self):
-        try:
-            danh_sach = api_client.lay_hang_cho_diem_danh(self.ca_hoc_id, self.loai_dot)
+        ca_id, loai = self.ca_hoc_id, self.loai_dot
+
+        def hien_hang_cho(danh_sach):
+            self._dat_thong_bao("trung_tinh", "")
             noi_dung = "\n".join(
                 f"{sv['ma_sv']} - {sv['ho_ten']} [{sv.get('trang_thai', 'cho_xac_nhan')}]"
                 for sv in danh_sach
             )
-            QMessageBox.information(self, "Hàng chờ điểm danh", noi_dung or "Chưa có sinh viên trong hàng chờ.")
-        except Exception as e:
-            QMessageBox.critical(self, "Không tải được hàng chờ", str(e))
+            QMessageBox.information(
+                self, "Hàng chờ điểm danh", noi_dung or "Chưa có sinh viên trong hàng chờ."
+            )
+
+        self._chay_hanh_dong_dot(
+            "Đang tải hàng chờ điểm danh…",
+            lambda: api_client.lay_hang_cho_diem_danh(ca_id, loai),
+            hien_hang_cho,
+            "Không tải được hàng chờ",
+        )
 
     def xac_nhan_dot(self):
-        try:
-            ket_qua = api_client.xac_nhan_dot_diem_danh(self.ca_hoc_id, self.loai_dot)
-            self.nhan_ket_qua.setText(f"Đã xác nhận {ket_qua['xac_nhan']} sinh viên trong lượt {self.combo_dot.currentText().lower()}.")
-        except Exception as e:
-            QMessageBox.critical(self, "Không thể xác nhận lượt", str(e))
+        ten_dot = self.combo_dot.currentText().lower()
+        ca_id, loai = self.ca_hoc_id, self.loai_dot
+        self._chay_hanh_dong_dot(
+            f"Đang xác nhận và đóng lượt {ten_dot}…",
+            lambda: api_client.xac_nhan_dot_diem_danh(ca_id, loai),
+            lambda kq: self._dat_thong_bao(
+                "thanh_cong", f"Đã xác nhận {kq['xac_nhan']} sinh viên trong lượt {ten_dot}."
+            ),
+            "Không thể xác nhận lượt",
+        )
 
     def ket_thuc(self):
+        if self.co_tac_vu_dang_chay():
+            return
         if self.worker:
             self.worker.dung_lai()
             self.worker.wait()
+            self.worker = None
         self.chuyen_man_hinh("tong_ket", self.ca_hoc_id)
 
 
@@ -370,6 +592,9 @@ class ManHinhTongKet(QWidget):
     def __init__(self, chuyen_man_hinh):
         super().__init__()
         self.chuyen_man_hinh = chuyen_man_hinh
+        self._tac_vu_dang_chay: set[QThread] = set()
+        self._load_seq = 0
+        self.ca_hoc_id = None
         layout = QVBoxLayout(self)
 
         self.nhan_tieu_de = QLabel("Tổng kết")
@@ -385,16 +610,40 @@ class ManHinhTongKet(QWidget):
         layout.addWidget(self.xuat)
 
         nut_quay_lai = QPushButton("Về màn hình bắt đầu")
-        nut_quay_lai.clicked.connect(lambda: self.chuyen_man_hinh("bat_dau_ca", None))
+        nut_quay_lai.clicked.connect(self.quay_lai)
         layout.addWidget(nut_quay_lai)
+
+    def co_tac_vu_dang_chay(self) -> bool:
+        return bool(self._tac_vu_dang_chay)
+
+    def quay_lai(self):
+        self._load_seq += 1
+        self.chuyen_man_hinh("bat_dau_ca", None)
 
     def vao_man_hinh(self, ca_hoc_id: int):
         self.ca_hoc_id = ca_hoc_id
+        self._load_seq += 1
+        seq = self._load_seq
         self.bang.setRowCount(0)
         self.xuat.setEnabled(False)
-        self.nhan_tieu_de.setText(f"Ca học #{ca_hoc_id}")
-        try:
-            du_lieu = api_client.lay_ket_qua_diem_danh(ca_hoc_id)
+        self.nhan_tieu_de.setText(f"Ca học #{ca_hoc_id} | Đang tải kết quả…")
+
+        worker = ApiTaskWorker(self, api_client.lay_ket_qua_diem_danh, ca_hoc_id)
+        self._tac_vu_dang_chay.add(worker)
+
+        def xong():
+            self._tac_vu_dang_chay.discard(worker)
+            worker.deleteLater()
+            if getattr(self.window(), "_cho_dong", False):
+                _thong_bao_dong_neu_cho(self)
+                return
+            if seq != self._load_seq:
+                return
+            if worker.error is not None:
+                self.nhan_tieu_de.setText(f"Ca học #{ca_hoc_id} | Không tải được kết quả")
+                QMessageBox.warning(self, "Lỗi API", f"Không thể tải kết quả điểm danh: {worker.error}")
+                return
+            du_lieu = worker.result
             if du_lieu.get("da_chot"):
                 vang = sum(sv["trang_thai"] == "vang" for sv in du_lieu["danh_sach"])
                 self.nhan_tieu_de.setText(
@@ -411,8 +660,9 @@ class ManHinhTongKet(QWidget):
                 nhan = {"co_mat": "Có mặt", "vang": "Vắng", "tre": "Trễ", "cho_chot": "Chờ chốt"}
                 self.bang.setItem(hang, 4, QTableWidgetItem(nhan.get(sv["trang_thai"], sv["trang_thai"])))
             self.bang.resizeColumnsToContents()
-        except Exception as e:
-            QMessageBox.warning(self, "Lỗi API", f"Không thể tải kết quả điểm danh: {e}")
+
+        worker.finished.connect(xong)
+        worker.start()
 
     def xuat_csv(self):
         path, _ = QFileDialog.getSaveFileName(self, "Xuất CSV", f"ca_{self.ca_hoc_id}.csv", "CSV (*.csv)")
@@ -435,6 +685,7 @@ class ManHinhVaiTro(QWidget):
     def __init__(self, vao_lop):
         super().__init__()
         self.vao_lop = vao_lop
+        self._login_worker = None
         self.setObjectName("vaiTro")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setStyleSheet("""
@@ -532,6 +783,9 @@ class ManHinhVaiTro(QWidget):
         self.email.returnPressed.connect(self.password.setFocus)
         self.hien(0)
 
+    def co_tac_vu_dang_chay(self) -> bool:
+        return self._login_worker is not None
+
     def hien(self, index):
         self.password.clear()
         self.email.clear()
@@ -547,23 +801,57 @@ class ManHinhVaiTro(QWidget):
         else:
             self.hien(1)
 
+    def _dat_trang_thai_dang_nhap(self, dang_chay: bool):
+        for widget in (self.email, self.password, self.submit, self.back):
+            widget.setEnabled(not dang_chay)
+        self.submit.setText("Đang đăng nhập…" if dang_chay else "Đăng nhập")
+
     def dang_nhap(self):
-        if not self.email.text().strip() or not self.password.text():
+        if self._login_worker is not None:
+            return
+        email = self.email.text().strip()
+        password = self.password.text()
+        if not email or not password:
             self.error.setText("Vui lòng nhập email và mật khẩu.")
             return
-        try:
-            api_client.dang_nhap(self.email.text(), self.password.text())
-            self.vao_lop()
-        except (ValueError, RuntimeError) as exc:
-            self.error.setText(str(exc))
-        finally:
-            self.password.clear()
+        self.password.clear()
+        self.error.clear()
+        self._dat_trang_thai_dang_nhap(True)
+
+        def thuc_hien_dang_nhap():
+            api_client.dang_nhap(email, password)
+            try:
+                return api_client.lay_danh_sach_lop()
+            except Exception:
+                if not USE_MOCK:
+                    api_client.dang_xuat()
+                raise
+
+        worker = ApiTaskWorker(self, thuc_hien_dang_nhap)
+        self._login_worker = worker
+
+        def xong():
+            self._login_worker = None
+            worker.deleteLater()
+            self._dat_trang_thai_dang_nhap(False)
+            if getattr(self.window(), "_cho_dong", False):
+                _thong_bao_dong_neu_cho(self)
+                return
+            if worker.error is not None:
+                self.error.setText(str(worker.error))
+                self.password.setFocus()
+                return
+            self.vao_lop(worker.result)
+
+        worker.finished.connect(xong)
+        worker.start()
 
 
 class CuaSoChinh(QMainWindow):
     def __init__(self, debug: bool = DEBUG):
         super().__init__()
         self.debug = debug
+        self._cho_dong = False
 
         tieu_de = "Hệ thống điểm danh khuôn mặt"
         if USE_MOCK:
@@ -590,17 +878,39 @@ class CuaSoChinh(QMainWindow):
         self.doi_vai_tro.clicked.connect(self.ve_trang_chu)
         self.man_bat_dau.layout().addWidget(self.doi_vai_tro)
 
-    def vao_lop(self):
-        if self.man_bat_dau.tai_danh_sach_lop():
+    def _co_tac_vu_dang_chay(self) -> bool:
+        return any(
+            man.co_tac_vu_dang_chay()
+            for man in (self.vai_tro, self.man_bat_dau, self.man_diem_danh, self.man_tong_ket)
+        )
+
+    def _thu_dong_neu_dang_cho(self):
+        if self._cho_dong and not self._co_tac_vu_dang_chay():
+            self.close()
+
+    def vao_lop(self, danh_sach_lop=None):
+        if danh_sach_lop is not None:
+            self.man_bat_dau.nap_danh_sach_lop(danh_sach_lop)
             self.vai_tro.hien(0)
             self.stack.setCurrentWidget(self.man_bat_dau)
-        elif not USE_MOCK:
-            api_client.dang_xuat()
+            return
+
+        def sau_khi_tai(ok: bool):
+            if ok:
+                self.vai_tro.hien(0)
+                self.stack.setCurrentWidget(self.man_bat_dau)
+            elif not USE_MOCK:
+                api_client.dang_xuat()
+
+        self.man_bat_dau.tai_danh_sach_lop(on_done=sau_khi_tai)
 
     def ve_trang_chu(self):
+        self.man_bat_dau.huy_yeu_cau_cho()
         if not USE_MOCK:
             api_client.dang_xuat()
+        self.man_bat_dau.combo_lop.blockSignals(True)
         self.man_bat_dau.combo_lop.clear()
+        self.man_bat_dau.combo_lop.blockSignals(False)
         self.man_bat_dau.combo_ca.clear()
         self.stack.setCurrentWidget(self.vai_tro)
         self.vai_tro.hien(0)
@@ -617,9 +927,11 @@ class CuaSoChinh(QMainWindow):
             self.stack.setCurrentWidget(self.man_bat_dau)
 
     def closeEvent(self, event):
-        if self.man_diem_danh.gui_ma_worker is not None:
+        if self._co_tac_vu_dang_chay():
             event.ignore()
-            self.man_diem_danh.dong_sau_khi_gui = True
+            self._cho_dong = True
+            if self.man_diem_danh.gui_ma_worker is not None:
+                self.man_diem_danh.dong_sau_khi_gui = True
             return
         if self.man_diem_danh.worker and self.man_diem_danh.worker.isRunning():
             self.man_diem_danh.worker.dung_lai()
@@ -632,5 +944,3 @@ if __name__ == "__main__":
     cua_so = CuaSoChinh()
     cua_so.show()
     sys.exit(app.exec())
-
- 

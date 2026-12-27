@@ -1,6 +1,6 @@
 # KNOWN_ISSUES — Lỗi Biên, Nợ Kỹ Thuật & Mục Chưa Kiểm Chứng
 
-> **Cập nhật lần cuối:** 2026-12-27 (22:30)
+> **Cập nhật lần cuối:** 2026-12-27 (23:15)
 >
 > **Quy tắc file này:** Theo dõi các lỗi đã biết, rủi ro bảo mật và phần chưa test thật. **Xóa ngay** mục nào đã xử lý + xác minh xong; **không tự ý sửa ngoài phạm vi task** trừ khi chủ dự án yêu cầu. Giữ **≤ 120 dòng**.
 
@@ -27,13 +27,12 @@
    - `startAuth()` (`main.js`) mới đọc `#hash` (Implicit), chưa xử lý `?code=` (PKCE).
    - `migration_admin_from_8.psql`, `student_admin.sql`, `teacher_admin.sql`, `class_admin.sql` chưa có `NOTIFY pgrst, 'reload schema';` ở cuối file.
 7. **[Kiểm thử — Chưa chạy e2e Cloud & AI Core thật]** Chưa thử đăng nhập thật Cloud + luồng `DroidCam → AI Core → Backend` (cần tạo tài khoản `giang_vien` + phân công lớp vì `teacher_auth.py` trả 403 cho `dev_admin`). Chưa xuất snapshot JSON mới của Cloud sau khi deploy các migration ngày 27/12 (`schema_supabase_20261226.json` là bản 8 bảng cũ).
-8. **[AI Core — Độ chính xác, chất lượng ảnh & Liveness (Pha 2)]** Ngưỡng `NGUONG_KHOP = 0.4` chưa hiệu chỉnh bằng thực nghiệm; chưa lọc ảnh mờ/lỗi & hiển thị đủ 3 trạng thái phản hồi; chưa tích hợp Liveness Detection (`diem_song` trống); cần chốt lâu dài field `embedding` vs `vector` (đang cô lập ở `ai_core_client.py`).
+8. **[AI Core — Độ chính xác, chất lượng ảnh & Liveness (Pha 2)]** Ngưỡng `NGUONG_KHOP = 0.4` chưa hiệu chỉnh bằng thực nghiệm; AI Core chưa tự chấm độ mờ/ánh sáng để trả mã `anh_mo`/`anh_loi` (Client đã sẵn hiển thị đủ 3 trạng thái phản hồi); chưa tích hợp Liveness Detection (`diem_song` trống); cần chốt lâu dài field `embedding` vs `vector` (đang cô lập ở `ai_core_client.py`).
 
 ---
 
 ## 3. Tạm Thời / Dọn Dẹp Về Sau
 
 9. **[Tài liệu — Xác minh file Word bị xóa]** Commit `ddeadcf` đã xóa `docs/Mẫu 5 - Thuyết minh đề tài NCKH SV.docx` (73 KB); cần xác nhận với đồng đội xem cố tình dọn hay cần khôi phục từ `fa079be`.
-10. **[Client — Mock & text cũ]** `FaceID-Client/mock_api_client.py` chưa trả `da_chot`/`dau_gio`/`cuoi_gio` cho `ManHinhTongKet` (chạy `--mock` luôn hiện "Kết quả tạm thời" và khóa nút Xuất CSV); dòng chữ ở `ManHinhBatDauCa` vẫn ghi *"tính năng web chưa được tích hợp"*.
-11. **[Offline SQLite — Chưa nối GUI]** `FaceID-Client/local_attendance_core.py` đạt 6/6 unit test nhưng chưa ghép vào `main_window.py` và chưa có luồng đồng bộ lên server.
-12. **[Cấu hình local]** `FaceID-Backend/db.py` mặc định `DB_PORT = "5433"` trong khi `FaceID-Database/docker-compose.yml` map `5434`.
+10. **[Offline SQLite — Chưa nối GUI]** `FaceID-Client/local_attendance_core.py` đạt 6/6 unit test nhưng chưa ghép vào `main_window.py` và chưa có luồng đồng bộ lên server.
+11. **[Cấu hình local]** `FaceID-Backend/db.py` mặc định `DB_PORT = "5433"` trong khi `FaceID-Database/docker-compose.yml` map `5434`.

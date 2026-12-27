@@ -1,6 +1,6 @@
 # CURRENT_STATE — Trạng Thái Hiện Tại Dự Án (Hot Context Cho AI Agent)
 
-> **Cập nhật lần cuối:** 2026-12-27 (22:30)
+> **Cập nhật lần cuối:** 2026-12-27 (23:15)
 >
 > **Giao thức gốc:** Đọc kèm `PROTOCOL.md` (v1.0, 26/12/2026 — thay thế `AGENTS.md`, `CLAUDE.md`, `CODEX.md`).
 >
@@ -23,10 +23,11 @@ Theo góp ý GVHD ngày 19/11/2026 (`docs/ke_hoach/sau_buoi_bao_cao_tien_do_2026
    - Triển khai `teacher_admin.sql` (`rpc_quan_ly_giang_vien`) và `class_admin.sql` (`rpc_danh_sach_lop`, `rpc_quan_ly_lop`) lên Supabase Cloud `vvholtqyeyvvgcjyfsqq`; thu hồi quyền ghi trực tiếp từ `authenticated` trên `nguoidunghethong`, `phanconggiangvien`, `lophoc`, `lophoc_sinhvien`. Cloud hiện có **2 lớp, 2 lượt ghi danh, 0 giảng viên** (không dùng làm dữ liệu QA).
    - `FaceID-Administration/` bổ sung tab **Giảng viên** (`teachers.js`, chỉ `dev_admin`: tìm không dấu, liên kết UUID Auth đã xác nhận email, sửa tên, khóa/mở khóa, phân công/thu hồi lớp), tab **Lớp học** (`classroom.js`: đếm SV/ca/GV, admin thêm/đổi tên/xóa lớp trống có FK bảo vệ) và nâng cấp tab **Sinh viên** (`students.js`: lọc mọi lớp học phần, ghi danh thêm/hủy lớp phụ, mở chỉ xem cho `giang_vien`).
    - Đã deploy bản tĩnh mới lên **`https://faceid-admin.vercel.app/`** (HTTP 200 khớp byte với `dist`), đạt `tests/admin_migration.psql`, `npm.cmd run test:auth` (Docker QA 2 giảng viên), `npm.cmd test` (1366/375px), `npm.cmd run build`.
-2. **Sửa lỗi Backend & PyQt Client + thêm bộ test biên (22:30, Nam):**
-   - `FaceID-Backend/main.py`: truyền `ly_do="khong_du_giong"` (và fallback bảo vệ trong `ghi_audit_log`) để không vi phạm `chk_ly_do_tu_choi` khi camera gặp người lạ; xóa nhánh `except pg_errors.IntegrityError` trùng lặp trả nhầm 503 thay vì 400.
-   - `FaceID-Client/main_window.py`: `xuat_chuyen_can()` bắt thêm `RuntimeError` khi `api_client._api()` báo lỗi phiên 401/403/503.
-   - Thêm `tests/test_attendance_edge_cases.py` (4 ca tái hiện & xác minh sau sửa); chạy `.\.venv\Scripts\python.exe -m unittest discover -s tests -v` đạt **14/15 OK, 1 skipped** (`test_two_classes` cần Postgres QA local).
+2. **Sửa lỗi Backend & nâng cấp Desktop PyQt Client (`170fa82` → 23:15, Nam):**
+   - `FaceID-Backend/main.py`: truyền `ly_do="khong_du_giong"` (kèm fallback trong `ghi_audit_log`) không còn vi phạm `chk_ly_do_tu_choi` khi gặp người lạ; xóa nhánh `except pg_errors.IntegrityError` trùng lặp trả nhầm 503.
+   - `FaceID-Client/main_window.py`: thêm `ApiTaskWorker(QThread)` đưa toàn bộ thao tác mạng còn lại (`dang_nhap`, `tai_danh_sach_lop`, `doi_lop`, `mo_dot`, `xem_hang_cho`, `xac_nhan_dot`, `xuat_chuyen_can`, `ManHinhTongKet.vao_man_hinh`) ra khỏi luồng UI kèm chống stale response & hoãn đóng cửa sổ an toàn; chuẩn hóa phản hồi 3 trạng thái quét (`phan_loai_phan_hoi_quet`: thành công / không xác nhận được / ảnh mờ-lỗi) theo góp ý GVHD 19/11; cập nhật dòng text Web Admin cũ.
+   - `FaceID-Client/mock_api_client.py`: bổ sung `gui_ma_sv`, `chuyen_can`, `da_chot`/`dau_gio`/`cuoi_gio` và chốt quy tắc `1–1` = `co_mat` (còn lại = `vang`), mở đủ 2 phương thức (`Mã sinh viên` & `Camera`) + xuất CSV khi demo `--mock`.
+   - Kiểm thử (`tests/test_attendance_edge_cases.py`, `tests/test_client_ui_and_mock.py`): chạy `.\.venv\Scripts\python.exe -m unittest discover -s tests -v` đạt **22/23 OK, 1 skipped** (`test_two_classes` cần Postgres QA local); smoke `--mock` đạt.
 
 ---
 
@@ -36,7 +37,7 @@ Theo góp ý GVHD ngày 19/11/2026 (`docs/ke_hoach/sau_buoi_bao_cao_tien_do_2026
 | :--- | :--- | :--- |
 | **`FaceID-Database/`** | `schema_postgres.sql`, `migration_admin_from_8.psql`, `migration_2026_11_25_phase1_sync.sql`, `admin_functions.sql`, `student_admin.sql`, `teacher_admin.sql`, `class_admin.sql` | Cloud `vvholtqyeyvvgcjyfsqq` **ĐÃ CHẠY** đủ 13 bảng + 4 script RPC quản trị (2 lớp, 2 ghi danh, 0 GV). `tests/admin_migration.psql` + `admin_functions.psql` đạt trên Docker PG 16 QA. Chưa xuất snapshot JSON mới sau 27/12; còn cảnh báo Security Advisor. |
 | **`FaceID-Backend/`** | FastAPI (`:8000`) + `teacher_auth.py` + `ai_service/insightface_run.py` (`:8001`), điểm danh `ma_sv` & camera, báo cáo chuyên cần, 4 API hồ sơ/khuôn mặt | **Đã sửa bug 503 người lạ** & xóa nhánh `IntegrityError` trùng (`test_attendance_edge_cases.py` + `test_teacher_auth.py` unit pass; `test_two_classes` cần PG QA local). 4 API hồ sơ/khuôn mặt vẫn chưa gắn auth. |
-| **`FaceID-Client/`** | PyQt6 (`ManHinhVaiTro`, `ManHinhBatDauCa`, `ManHinhDiemDanhLive` với `GuiMaWorker` + DroidCam, `ManHinhTongKet`, xuất CSV); `mock_api_client.py`; `local_attendance_core.py` | **9/9 unit tests Client đạt** (`test_local_attendance_core` 6/6, `test_gui_ma` 2/2, `ClientExportErrorTests` 1/1). Chưa chạy e2e đăng nhập thật Cloud + DroidCam → AI Core → Backend. |
+| **`FaceID-Client/`** | PyQt6 (`ManHinhVaiTro`, `ManHinhBatDauCa`, `ManHinhDiemDanhLive` với `ApiTaskWorker`/`GuiMaWorker`/DroidCam + 3 trạng thái quét, `ManHinhTongKet`, xuất CSV); `mock_api_client.py` (đủ hợp đồng 2 lượt); `local_attendance_core.py` | **17/17 unit tests Client & Mock đạt** (`local_attendance_core` 6, `gui_ma` 2, `ClientExportError` 1, `test_client_ui_and_mock` 8) + smoke `--mock` đạt. Chưa chạy e2e đăng nhập thật Cloud + DroidCam → AI Core → Backend. |
 | **`FaceID-Administration/`** *(trong monorepo)* | Vanilla JS + Vite 8 + Supabase JS: Login/Reset pass, Sổ điểm danh, **Lớp học**, **Sinh viên** (đa lớp + GV chỉ xem), **Giảng viên** (`dev_admin`), `smoke.js`, `qa-auth.js` | Bản tĩnh live tại `https://faceid-admin.vercel.app/` (HTTP 200); build, smoke 1366/375 và `qa-auth.js` (2 GV) đạt. Chưa thử email khôi phục thật trên Vercel (`Redirect URLs`). Máy local chưa cài `node_modules/` & `.env.local`. |
 
 ---

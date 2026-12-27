@@ -289,3 +289,15 @@ Nam: Thực ra web admin đã có bản build prototype từ trước trong báo
   - 4 API hồ sơ/khuôn mặt ở `FaceID-Backend/main.py` vẫn chưa gắn xác thực server-side (chỉ chạy nội bộ, chưa mở public).
   - Lưu ý nhỏ gửi Đức: commit `ddeadcf` có xóa `docs/Mẫu 5 - Thuyết minh đề tài NCKH SV.docx` (xác nhận lại nếu cần giữ bản Word); ô tìm kiếm ở `classroom.js` & `main.js` chưa bỏ dấu tiếng Việt như `students.js`/`teachers.js`; các file SQL mới nên thêm `NOTIFY pgrst, 'reload schema';` ở cuối nếu chạy tay.
 - Mục tiêu tiếp theo & quyết định đang chờ: Chốt quy tắc tạo/dời ca học trong quá khứ và trùng khoảng giờ một phần cho Pha 1 mục 3 (tab Ca học); kiểm tra `Redirect URLs` cho `https://faceid-admin.vercel.app/` trong Supabase Dashboard.
+
+=== 27/12/2026 23:15 | Nâng cấp PyQt Client bất đồng bộ, phản hồi 3 trạng thái & đồng bộ chế độ mock | Nam | DONE ===
+- Mục tiêu và phạm vi đã duyệt: Đưa toàn bộ lời gọi mạng còn lại trên `FaceID-Client` sang `QThread`, chuẩn hóa phản hồi 3 trạng thái quét theo góp ý GVHD 19/11 và đồng bộ `mock_api_client.py` theo hợp đồng 2 lượt mới (tách hoàn toàn khỏi `FaceID-Administration/` để không xung đột commit với Đức).
+- File thay đổi và quyết định kỹ thuật:
+  1. `FaceID-Client/main_window.py`: Bổ sung `ApiTaskWorker(QThread)` chạy nền cho `dang_nhap`, `tai_danh_sach_lop`, `doi_lop`, `mo_dot`, `xem_hang_cho`, `xac_nhan_dot`, `xuat_chuyen_can` và `ManHinhTongKet.vao_man_hinh`; dùng bộ đếm phiên `_ca_request_seq`/`_load_seq` bỏ qua kết quả cũ khi đổi lớp/chuyển màn hình và hoãn đóng cửa sổ (`closeEvent`) đến khi mọi worker kết thúc an toàn. Bổ sung `phan_loai_phan_hoi_quet()` phân rõ 3 trạng thái (*Điểm danh thành công* / *Không xác nhận được* / *Ảnh bị lỗi, mờ hoặc chưa rõ*) kèm màu khung & thông báo; sửa dòng text cũ về Web Admin.
+  2. `FaceID-Client/mock_api_client.py`: Bổ sung `gui_ma_sv`, `chuyen_can`, `dang_nhap`/`dang_xuat`, `reset_demo_state`, cập nhật `xac_nhan_dot_diem_danh` và `lay_ket_qua_diem_danh` trả đủ `da_chot`/`dau_gio`/`cuoi_gio` và chốt quy tắc `1–1` = `co_mat` (các tổ hợp còn lại = `vang`).
+  3. `tests/test_client_ui_and_mock.py` (mới, 8 ca test) & `tests/test_attendance_edge_cases.py` (cập nhật chờ luồng nền ở `ClientExportErrorTests`).
+  4. `docs/ai_memory/{CURRENT_STATE,ARCHITECTURE,KNOWN_ISSUES}.md`: Đồng bộ hiện trạng và gỡ mục nợ kỹ thuật cũ về `mock_api_client.py`.
+- Lệnh đã chạy, môi trường, kết quả và phần chưa kiểm tra:
+  - `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`: **22 đạt, 0 lỗi, 1 bỏ qua** (`test_two_classes` cần Postgres QA local có extension `vector`).
+  - Smoke chế độ `APP_MOCK=true` với `QT_QPA_PLATFORM=offscreen`: mở `CuaSoChinh`, chọn Giảng viên, nạp đủ 2 lớp/2 ca/2 phương thức và đóng sạch (`MOCK_UI_SMOKE_OK`). Chưa thử với camera thật/DroidCam trong phiên này.
+- Rủi ro còn lại & bước tiếp theo: AI Core (`ai_service/insightface_run.py`) chưa chấm độ mờ/sáng tự động để trả mã `anh_mo`/`anh_loi` (Client đã sẵn sàng nhận). Tiếp theo ưu tiên khóa xác thực 4 API hồ sơ/khuôn mặt ở `FaceID-Backend/main.py` (Nhóm 1) và chạy test e2e với camera + Postgres local.

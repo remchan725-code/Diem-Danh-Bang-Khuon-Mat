@@ -1,7 +1,7 @@
 """Mock API client tạm thời cho chế độ demo giao diện FaceID-Client (không cần Backend/DB thật).
 
 Kích hoạt chủ động bằng cờ `--mock` hoặc biến môi trường `APP_MOCK=true`.
-Xóa file này sau khi hoàn tất buổi demo hoặc khi chạy tích hợp với Backend thật.
+Tách biệt hoàn toàn khỏi nhận diện thật và chỉ lưu trạng thái giả lập trong RAM.
 """
 
 from __future__ import annotations
@@ -50,6 +50,7 @@ _SINH_VIEN_THEO_LOP: dict[int, list[dict]] = {
 
 # Trạng thái trong RAM cho buổi demo
 _TRANG_THAI_DOT: dict[tuple[int, str], str] = {}
+_DONG_LUC: dict[tuple[int, str], str] = {}
 _HANG_CHO: dict[tuple[int, str], list[dict]] = {}
 _LICH_SU_DIEM_DANH: dict[int, dict[int, dict]] = {}
 _BO_DEM_QUET: dict[tuple[int, str], int] = {}
@@ -65,11 +66,41 @@ except Exception:
     _FACE_CASCADE = None
 
 
+def reset_demo_state() -> None:
+    """Đặt lại trạng thái RAM (phục vụ kiểm thử đơn vị độc lập)."""
+    global _NEXT_HANG_CHO_ID
+    with _LOCK:
+        _TRANG_THAI_DOT.clear()
+        _DONG_LUC.clear()
+        _HANG_CHO.clear()
+        _LICH_SU_DIEM_DANH.clear()
+        _BO_DEM_QUET.clear()
+        _NEXT_HANG_CHO_ID = 1
+
+
+def dang_nhap(email: str, password: str) -> None:
+    """Khớp giao diện với api_client ở chế độ mock demo."""
+    if not email.strip() or not password:
+        raise ValueError("Vui lòng nhập email và mật khẩu.")
+
+
+def dang_xuat() -> None:
+    """Khớp giao diện với api_client ở chế độ mock demo."""
+
+
 def _tim_lop_cua_ca(ca_hoc_id: int) -> int:
     for lop_id, ds_ca in _CA_HOC_THEO_LOP.items():
         if any(ca["id"] == ca_hoc_id for ca in ds_ca):
             return lop_id
     return 1
+
+
+def _da_chot_ca_locked(ca_hoc_id: int) -> bool:
+    return all(
+        _TRANG_THAI_DOT.get((ca_hoc_id, loai)) == "dong"
+        and (ca_hoc_id, loai) in _DONG_LUC
+        for loai in ("dau_gio", "cuoi_gio")
+    )
 
 
 def _phat_hien_bbox_tu_frame(frame_base64: str) -> list[list[int]]:
@@ -119,6 +150,7 @@ def mo_dot_diem_danh(ca_hoc_id: int, loai: str, giang_vien_id: str | None = None
         if _TRANG_THAI_DOT.get(key) == "mo":
             raise RuntimeError("Đợt điểm danh đang mở.")
         _TRANG_THAI_DOT[key] = "mo"
+        _DONG_LUC.pop(key, None)
         _HANG_CHO.setdefault(key, [])
         _BO_DEM_QUET[key] = 0
         return {
@@ -127,6 +159,42 @@ def mo_dot_diem_danh(ca_hoc_id: int, loai: str, giang_vien_id: str | None = None
             "loai": loai,
             "trang_thai": "mo",
         }
+
+
+def gui_ma_sv(ca_hoc_id: int, loai_dot: str, ma_sv: str) -> dict:
+    global _NEXT_HANG_CHO_ID
+
+    ma_chuan = ma_sv.strip()
+    if not ma_chuan:
+        raise ValueError("Vui lòng nhập mã sinh viên")
+
+    with _LOCK:
+        key = (ca_hoc_id, loai_dot)
+        if _TRANG_THAI_DOT.get(key) != "mo":
+            raise ValueError("Lượt điểm danh chưa mở hoặc đã đóng")
+
+        lop_id = _tim_lop_cua_ca(ca_hoc_id)
+        ds_sv = _SINH_VIEN_THEO_LOP.get(lop_id, [])
+        sv = next((item for item in ds_sv if item["ma_sv"].upper() == ma_chuan.upper()), None)
+        if sv is None:
+            raise ValueError("Không tìm thấy mã sinh viên trong lớp của ca học")
+
+        hang_cho = _HANG_CHO.setdefault(key, [])
+        if any(item["sinh_vien_id"] == sv["id"] for item in hang_cho):
+            return {"ho_ten": sv["ho_ten"], "da_co_trong_hang_cho": True}
+
+        hang_cho.append(
+            {
+                "hang_cho_id": _NEXT_HANG_CHO_ID,
+                "sinh_vien_id": sv["id"],
+                "ma_sv": sv["ma_sv"],
+                "ho_ten": sv["ho_ten"],
+                "queued_at": datetime.now(timezone.utc).isoformat(),
+                "trang_thai": "cho_xac_nhan",
+            }
+        )
+        _NEXT_HANG_CHO_ID += 1
+        return {"ho_ten": sv["ho_ten"], "da_co_trong_hang_cho": False}
 
 
 def goi_diem_danh(ca_hoc_id: int, frame_base64: str, loai_dot: str = "dau_gio") -> dict:
@@ -225,6 +293,7 @@ def xac_nhan_dot_diem_danh(ca_hoc_id: int, loai: str) -> dict:
                     "ho_ten": item["ho_ten"],
                     "dau_gio": loai == "dau_gio",
                     "cuoi_gio": loai == "cuoi_gio",
+                    "trang_thai": "co_mat",
                     "thoi_gian": now_str,
                 }
             else:
@@ -235,6 +304,27 @@ def xac_nhan_dot_diem_danh(ca_hoc_id: int, loai: str) -> dict:
                 record["thoi_gian"] = now_str
 
         _TRANG_THAI_DOT[key] = "dong"
+        _DONG_LUC[key] = now_str
+
+        # Khi chốt đủ cả 2 lượt: chỉ 1–1 tính co_mat; 1–0, 0–1, 0–0 tính vang (gồm SV chưa gửi mã).
+        if _da_chot_ca_locked(ca_hoc_id):
+            lop_id = _tim_lop_cua_ca(ca_hoc_id)
+            for sv in _SINH_VIEN_THEO_LOP.get(lop_id, []):
+                record = lich_su_ca.get(sv["id"])
+                if record is None:
+                    lich_su_ca[sv["id"]] = {
+                        "ma_sv": sv["ma_sv"],
+                        "ho_ten": sv["ho_ten"],
+                        "dau_gio": False,
+                        "cuoi_gio": False,
+                        "trang_thai": "vang",
+                        "thoi_gian": None,
+                    }
+                else:
+                    record["trang_thai"] = (
+                        "co_mat" if record["dau_gio"] and record["cuoi_gio"] else "vang"
+                    )
+
         return {
             "ca_hoc_id": ca_hoc_id,
             "loai": loai,
@@ -243,29 +333,73 @@ def xac_nhan_dot_diem_danh(ca_hoc_id: int, loai: str) -> dict:
         }
 
 
+def chuyen_can(lop_id: int) -> list:
+    with _LOCK:
+        ca_da_chot = [
+            ca["id"]
+            for ca in _CA_HOC_THEO_LOP.get(lop_id, [])
+            if _da_chot_ca_locked(ca["id"])
+        ]
+        if not ca_da_chot:
+            return []
+
+        thong_ke: dict[int, dict] = {}
+        for ca_id in ca_da_chot:
+            for sv_id, rec in _LICH_SU_DIEM_DANH.get(ca_id, {}).items():
+                entry = thong_ke.setdefault(
+                    sv_id,
+                    {
+                        "ma_sv": rec["ma_sv"],
+                        "ho_ten": rec["ho_ten"],
+                        "tong": 0,
+                        "co_mat": 0,
+                        "tre": 0,
+                        "vang": 0,
+                    },
+                )
+                entry["tong"] += 1
+                if rec["trang_thai"] in ("co_mat", "tre", "vang"):
+                    entry[rec["trang_thai"]] += 1
+
+        ket_qua = []
+        for entry in sorted(thong_ke.values(), key=lambda x: x["ma_sv"]):
+            tong = entry["tong"]
+            vang = entry["vang"]
+            ket_qua.append(
+                {
+                    **entry,
+                    "ty_le": round(100 * (tong - vang) / tong, 2),
+                }
+            )
+        return ket_qua
+
+
 def lay_ket_qua_diem_danh(ca_hoc_id: int) -> dict:
     with _LOCK:
+        chot = _da_chot_ca_locked(ca_hoc_id)
         lich_su_ca = _LICH_SU_DIEM_DANH.get(ca_hoc_id, {})
         danh_sach = []
         for record in lich_su_ca.values():
-            if record["dau_gio"] and record["cuoi_gio"]:
-                trang_thai = "co_mat (đầu + cuối giờ)"
-            elif record["dau_gio"]:
-                trang_thai = "co_mat (đầu giờ)"
-            elif record["cuoi_gio"]:
-                trang_thai = "co_mat (cuối giờ)"
-            else:
-                trang_thai = "co_mat"
+            dau_gio = bool(record.get("dau_gio"))
+            cuoi_gio = bool(record.get("cuoi_gio"))
+            trang_thai = (
+                record["trang_thai"]
+                if chot or not (dau_gio or cuoi_gio)
+                else "cho_chot"
+            )
             danh_sach.append(
                 {
                     "ma_sv": record["ma_sv"],
                     "ho_ten": record["ho_ten"],
                     "trang_thai": trang_thai,
-                    "thoi_gian": record["thoi_gian"],
+                    "thoi_gian": record.get("thoi_gian"),
+                    "dau_gio": dau_gio,
+                    "cuoi_gio": cuoi_gio,
                 }
             )
         return {
             "ca_hoc_id": ca_hoc_id,
+            "da_chot": chot,
             "so_luong": len(danh_sach),
             "danh_sach": danh_sach,
         }

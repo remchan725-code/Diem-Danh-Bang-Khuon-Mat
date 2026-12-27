@@ -1,6 +1,6 @@
 # ARCHITECTURE — Bản Đồ Kỹ Thuật Hệ Thống (Cho AI Agent)
 
-> **Cập nhật lần cuối:** 2026-12-27 (22:30)
+> **Cập nhật lần cuối:** 2026-12-27 (23:15)
 >
 > **Quy tắc file này:** Mô tả chính xác kiến trúc, schema, API và lệnh chạy **hiện đang tồn tại trong code**. Luôn cập nhật in-place khi thêm/đổi bảng, endpoint hoặc file lõi; giữ **≤ 220 dòng**.
 
@@ -25,7 +25,7 @@
 | :--- | :--- | :--- | :--- |
 | `FaceID-Database/` | Schema, migration, Docker Compose local | PostgreSQL 16 + `pgvector`, Supabase RLS/RPC | Cloud có 13 bảng + RLS + 8 RPC quản trị; Docker Compose local map `5434 -> 5432` (`attendance_db`) |
 | `FaceID-Backend/` | API nghiệp vụ, xác thực GV, mã hóa Fernet, adapter AI | Python 3.12+, FastAPI, `psycopg2`, `cryptography`, `requests` | Process chính `:8000` (`teacher_auth.py` bảo vệ 10 route); `ai_service/insightface_run.py` chạy riêng `:8001` |
-| `FaceID-Client/` | Ứng dụng máy điểm danh desktop | PyQt6 (`QStackedWidget`, `QThread`, `QtMultimedia`), OpenCV, SQLite | Hỗ trợ **Mã sinh viên** (`GuiMaWorker`) & **Camera/DroidCam**; đăng nhập/đăng xuất GV; xuất CSV; `local_attendance_core.py` chưa nối GUI |
+| `FaceID-Client/` | Ứng dụng máy điểm danh desktop | PyQt6 (`QStackedWidget`, `QThread`, `QtMultimedia`), OpenCV, SQLite | Toàn bộ gọi API chạy nền (`ApiTaskWorker`/`GuiMaWorker`); hỗ trợ **Mã sinh viên** & **Camera/DroidCam** + phản hồi 3 trạng thái quét; xuất CSV; `mock_api_client.py` khớp hợp đồng 2 lượt; `local_attendance_core.py` chưa nối GUI |
 | `FaceID-Administration/` | Web quản trị *(nằm trong monorepo)* | Vanilla JS (ES Modules), Vite `8.4.6`, `@supabase/supabase-js`, `lucide`, Playwright | Deploy tĩnh tại `https://faceid-admin.vercel.app/` (`dist`); 4 tab (`Sổ điểm danh`, `Lớp học`, `Sinh viên`, `Giảng viên`); phiên chỉ lưu RAM (`persistSession: false`); có `smoke.js` + `qa-auth.js` |
 
 ---
@@ -84,7 +84,7 @@
 - **Client:** `FaceID-Client/main_window.py`, `api_client.py`, `camera_worker.py`, `local_attendance_core.py`, `mock_api_client.py` *(tạm demo)*.
 - **Database:** `FaceID-Database/{schema_postgres.sql,migration_admin_from_8.psql,migration_2026_11_25_phase1_sync.sql,admin_functions.sql,student_admin.sql,teacher_admin.sql,class_admin.sql,migration_attendance_by_code.sql,inspect_supabase_schema.sql,docker-compose.yml}`.
 - **Web Admin:** `FaceID-Administration/{index.html,main.js,data.js,classroom.js,students.js,teachers.js,style.css,smoke.js,qa-auth.js,README.md,package.json}`.
-- **Tests:** `tests/{test_local_attendance_core.py,test_gui_ma.py,test_teacher_auth.py,test_attendance_edge_cases.py,admin_migration.psql,admin_functions.psql}`.
+- **Tests:** `tests/{test_local_attendance_core.py,test_gui_ma.py,test_teacher_auth.py,test_attendance_edge_cases.py,test_client_ui_and_mock.py,admin_migration.psql,admin_functions.psql}`.
 
 ---
 
