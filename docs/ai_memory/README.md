@@ -9,7 +9,7 @@
 | File / Thư mục | Đối tượng chính | Cách quản lý | Quy tắc kích thước |
 | :--- | :--- | :--- | :--- |
 | `PROTOCOL.md` | Toàn bộ AI Agent & 2 thành viên | Giao thức làm việc chung của phòng Backend (luồng duyệt kế hoạch, DB/migration, kiểm thử, bảo mật, Git, nghiên cứu khoa học) | Cập nhật khi chủ dự án duyệt thay đổi giao thức |
-| `.agents/rules/*.md` | Antigravity (nạp theo ngữ cảnh) | Luật chuyên sâu theo tác vụ (`memory-maintenance`, `database-security`) — chỉ nạp khi liên quan | `< 20 KB` mỗi file, đúng YAML frontmatter |
+| `.agents/rules/*.md` | Antigravity (`project-bootstrap` luôn nạp; còn lại nạp theo ngữ cảnh) | `project-bootstrap.md` (`always_on`: bootstrap đầu phiên + phân luồng tự học), `memory-maintenance.md`, `database-security.md` | `project-bootstrap.md` `< 40 dòng`, `< 3 KB`; mỗi file `< 20 KB` |
 | `docs/ai_memory/CURRENT_STATE.md` | AI Agent (**đọc bắt buộc đầu phiên**) | Trạng thái nóng nhất: đang ở pha nào, vừa xong gì, việc ưu tiên tiếp theo, lưu ý môi trường | **Ghi đè theo trạng thái mới**, giữ `<= 150 dòng` |
 | `docs/ai_memory/ARCHITECTURE.md` | AI Agent (đọc khi sửa code/DB/API) | Bản đồ kỹ thuật hiện hành: 4 module trong monorepo, bảng/view/RPC, endpoints, lệnh chạy & kiểm thử | Cập nhật in-place, giữ `<= 220 dòng` |
 | `docs/ai_memory/DECISIONS.md` | AI Agent (đọc trước khi đổi thiết kế) | Các quyết định kiến trúc (ADR) kèm lý do *tại sao* để AI mới không đảo ngược quyết định đã chốt | Chỉ giữ ADR còn hiệu lực, giữ `<= 180 dòng` |

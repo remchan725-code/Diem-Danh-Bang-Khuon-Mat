@@ -6,6 +6,10 @@
 
 ## Lịch Sử Thay Đổi
 
+- **[2026-12-27 | v3.1 | Thiết lập bootstrap `always_on` & cơ chế tự học phân luồng 3 nhánh cho Antigravity]**
+  - **File tạo/cập nhật:** Tạo `.agents/rules/project-bootstrap.md` (`trigger: always_on`, `< 40 dòng`, `< 3 KB`); cập nhật `.agents/rules/memory-maintenance.md` và `docs/ai_memory/README.md`.
+  - **Lý do:** Chuẩn hóa tự nạp ngữ cảnh đầu phiên (`PROTOCOL.md`, `CURRENT_STATE.md`, cuối `nhật ký dự án.txt`, `git status --short`) và phân luồng tự học 3 nhánh (dùng chung mọi AI → `docs/ai_memory/*`; bàn giao con người/đồng đội → append `nhật ký dự án.txt`; bài học vận hành riêng Antigravity → gom trong `.agents/rules/` hiện có) mà không tạo lại `AGENTS.md`/`CLAUDE.md`/`CODEX.md`/`GEMINI.md` và không sửa `PROTOCOL.md`.
+
 - **[2026-12-27 | v3.0 | Đồng bộ theo `PROTOCOL.md` & kiến trúc monorepo Web Admin mới]**
   - **File cập nhật:** `.agents/rules/memory-maintenance.md`, `.agents/rules/database-security.md`, `docs/ai_memory/{README,CURRENT_STATE,ARCHITECTURE,DECISIONS,KNOWN_ISSUES}.md`.
   - **Lý do:** (1) `AGENTS.md`, `CLAUDE.md`, `CODEX.md` đã bị gỡ và hợp nhất thành `PROTOCOL.md` (v1.0, 26/12/2026); (2) `FaceID-Administration/` đã được cải tổ 100% thành Vanilla JS + Vite + Supabase JS nằm thẳng trong monorepo (bỏ sub-repo React/TS/Tailwind cũ và `AI_CONTEXT_LOG.md`); (3) Supabase Cloud `vvholtqyeyvvgcjyfsqq` đã triển khai đủ 13 bảng + `admin_functions.sql` + `student_admin.sql` (`rpc_quan_ly_sinh_vien`, `REVOKE DELETE` trên `SinhVien`); (4) Backend đã có `teacher_auth.py` và chốt quy tắc điểm danh 2 lượt (`1–1` = `co_mat`, còn lại = `vang`).
