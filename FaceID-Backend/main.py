@@ -1,5 +1,6 @@
 from contextlib import closing
 import base64
+import json
 import os
 import uuid
 import numpy as np
@@ -14,7 +15,7 @@ from psycopg2 import errors as pg_errors
 import ai_core_client
 import crypto_utils
 from db import get_connection
-from teacher_auth import TeacherDep
+from teacher_auth import AdminDep, StudentDep, TeacherDep
  
 app = FastAPI(title="He thong diem danh - Backend API")
 
@@ -59,18 +60,59 @@ class DiemDanhRequest(BaseModel):
     device_id : str | None = None
     loai_dot: Literal["dau_gio", "cuoi_gio"] = "dau_gio"
  
+def _ghi_nhat_ky_quan_tri(
+    cur,
+    actor_uid: str,
+    hanh_dong: str,
+    doi_tuong: str,
+    doi_tuong_id: str,
+    thong_tin: dict | None = None,
+    ly_do: str | None = None,
+):
+    cur.execute(
+        """
+        INSERT INTO NhatKyQuanTri
+            (nguoi_thuc_hien, hanh_dong, doi_tuong, doi_tuong_id, ly_do, thong_tin_thay_doi)
+        VALUES (%s, %s, %s, %s, %s, %s::jsonb)
+        """,
+        (
+            actor_uid,
+            hanh_dong,
+            doi_tuong,
+            doi_tuong_id,
+            ly_do,
+            json.dumps(thong_tin, ensure_ascii=False) if thong_tin is not None else None,
+        ),
+    )
+
+
 @app.post("/api/v1/dang-ky-sinh-vien")
 async def dang_ky_sinh_vien(
+    admin: AdminDep,
     ma_sv: str = Form(...),
     ho_ten: str = Form(...),
     lop_id: int = Form(...),
     khoa: str | None = Form(None),
     anh: list[UploadFile] = File(...),
 ):
+    ma_sv_clean = ma_sv.strip()
+    ho_ten_clean = ho_ten.strip()
+    khoa_clean = khoa.strip() if khoa and khoa.strip() else None
+    if (
+        not ma_sv_clean
+        or len(ma_sv_clean) > 50
+        or any(ch.isspace() for ch in ma_sv_clean)
+        or not ho_ten_clean
+        or len(ho_ten_clean) > 150
+        or (khoa_clean is not None and len(khoa_clean) > 50)
+    ):
+        raise HTTPException(400, "Mã sinh viên, họ tên hoặc khóa không hợp lệ")
+
     vector, vector_khuon_mat_ma_hoa, confidence, _ = await tao_template_tu_anh(anh)
     conn = get_connection()
     try:
         cur = conn.cursor()
+        admin.require_active(cur)
         cur.execute(
             """
             INSERT INTO SinhVien
@@ -80,10 +122,10 @@ async def dang_ky_sinh_vien(
             RETURNING id
             """,
             (
-                ma_sv.strip(),
-                ho_ten.strip(),
+                ma_sv_clean,
+                ho_ten_clean,
                 lop_id,
-                khoa.strip() if khoa and khoa.strip() else None,
+                khoa_clean,
                 vector,
                 vector_khuon_mat_ma_hoa,
                 MODEL_VERSION,
@@ -98,10 +140,18 @@ async def dang_ky_sinh_vien(
             """,
             (lop_id, sinh_vien_id),
         )
+        _ghi_nhat_ky_quan_tri(
+            cur,
+            admin.uid,
+            "THEM_SV_KHUON_MAT",
+            "SinhVien",
+            str(sinh_vien_id),
+            {"ma_sv": ma_sv_clean, "lop_id": lop_id, "so_anh": len(anh)},
+        )
         conn.commit()
     except pg_errors.UniqueViolation:
         conn.rollback()
-        raise HTTPException(409, f"Mã sinh viên '{ma_sv.strip()}' đã tồn tại trong hệ thống")
+        raise HTTPException(409, f"Mã sinh viên '{ma_sv_clean}' đã tồn tại trong hệ thống")
     except pg_errors.ForeignKeyViolation:
         conn.rollback()
         raise HTTPException(404, f"Không tìm thấy lớp học id={lop_id}")
@@ -111,7 +161,7 @@ async def dang_ky_sinh_vien(
     finally:
         conn.close()
 
-    return {"id": sinh_vien_id, "ma_sv": ma_sv, "so_anh": len(anh), "confidence_trung_binh": confidence}
+    return {"id": sinh_vien_id, "ma_sv": ma_sv_clean, "so_anh": len(anh), "confidence_trung_binh": confidence}
 
 
 def _tao_anh_xem_truoc_base64(raw_bytes: bytes, max_side: int = 240) -> str | None:
@@ -164,20 +214,21 @@ async def tao_template_tu_anh(anh: list[UploadFile]) -> tuple[np.ndarray, bytes,
 
 @app.post("/api/v1/yeu-cau-khuon-mat")
 async def nop_yeu_cau_khuon_mat(
+    student: StudentDep,
     sinh_vien_id: int = Form(...),
     ghi_chu: str | None = Form(None),
     anh: list[UploadFile] = File(...),
 ):
     """Sinh viên tự nộp 1-5 ảnh mẫu khuôn mặt vào hàng chờ duyệt (chưa kích hoạt điểm danh ngay)."""
+    if sinh_vien_id != student.sinh_vien_id:
+        raise HTTPException(403, "Bạn chỉ được nộp mẫu khuôn mặt cho hồ sơ của chính mình")
+
     vector, encrypted, confidence, first_raw = await tao_template_tu_anh(anh)
     preview_b64 = _tao_anh_xem_truoc_base64(first_raw)
     conn = get_connection()
     try:
         cur = conn.cursor()
-        cur.execute("SELECT id, ma_sv FROM SinhVien WHERE id = %s", (sinh_vien_id,))
-        sv = cur.fetchone()
-        if sv is None:
-            raise HTTPException(404, "Không tìm thấy hồ sơ sinh viên")
+        sv = student.require_own_profile(cur, sinh_vien_id)
         cur.execute(
             """
             INSERT INTO YeuCauDangKyKhuonMat
@@ -306,11 +357,16 @@ def tra_cuu_lop_va_ca_theo_ma_sv(ma_sv: str, teacher: TeacherDep):
 
 
 @app.put("/api/v1/sinh-vien/{sinh_vien_id}/khuon-mat")
-async def cap_nhat_khuon_mat(sinh_vien_id: int, anh: list[UploadFile] = File(...)):
+async def cap_nhat_khuon_mat(
+    sinh_vien_id: int,
+    admin: AdminDep,
+    anh: list[UploadFile] = File(...),
+):
     vector, encrypted, confidence, _ = await tao_template_tu_anh(anh)
     conn = get_connection()
     try:
         cur = conn.cursor()
+        admin.require_active(cur)
         cur.execute(
             """UPDATE SinhVien
                SET vector_tho = %s, vector_khuon_mat = %s,
@@ -320,6 +376,14 @@ async def cap_nhat_khuon_mat(sinh_vien_id: int, anh: list[UploadFile] = File(...
         )
         if cur.fetchone() is None:
             raise HTTPException(404, "Không tìm thấy sinh viên")
+        _ghi_nhat_ky_quan_tri(
+            cur,
+            admin.uid,
+            "CAP_NHAT_KHUON_MAT",
+            "SinhVien",
+            str(sinh_vien_id),
+            {"so_anh": len(anh), "vector_version": MODEL_VERSION},
+        )
         conn.commit()
     except Exception:
         conn.rollback()
@@ -328,26 +392,56 @@ async def cap_nhat_khuon_mat(sinh_vien_id: int, anh: list[UploadFile] = File(...
         conn.close()
     return {"id": sinh_vien_id, "so_anh": len(anh), "confidence_trung_binh": confidence}
 
-                                                                                                    
+
 @app.delete("/api/v1/sinh-vien/{sinh_vien_id}", status_code=204)
-def xoa_sinh_vien(sinh_vien_id: int):
+def xoa_sinh_vien(sinh_vien_id: int, admin: AdminDep):
     conn = get_connection()
     try:
         cur = conn.cursor()
-        cur.execute("SELECT id FROM SinhVien WHERE id = %s", (sinh_vien_id,))
-        if cur.fetchone() is None:
+        admin.require_active(cur)
+        cur.execute(
+            """SELECT id, ma_sv, lop_id, user_id,
+                      (vector_tho IS NOT NULL OR vector_khuon_mat IS NOT NULL) AS co_vector
+               FROM SinhVien WHERE id = %s FOR UPDATE""",
+            (sinh_vien_id,),
+        )
+        row = cur.fetchone()
+        if row is None:
             raise HTTPException(404, "Không tìm thấy sinh viên")
+        _, ma_sv, primary_lop_id, user_id, co_vector = row
+        if user_id is not None or co_vector:
+            raise HTTPException(
+                409,
+                "Sinh viên đã liên kết tài khoản hoặc có dữ liệu khuôn mặt; không thể xóa vật lý",
+            )
         cur.execute(
             """SELECT EXISTS (
+                   SELECT 1 FROM YeuCauDangKyKhuonMat WHERE sinh_vien_id = %s
+                   UNION ALL
+                   SELECT 1 FROM LopHoc_SinhVien WHERE sinh_vien_id = %s AND lop_id <> %s
+                   UNION ALL
+                   SELECT 1 FROM HangChoDiemDanh WHERE sinh_vien_id = %s
+                   UNION ALL
                    SELECT 1 FROM LichSuDiemDanh WHERE sinh_vien_id = %s
                    UNION ALL
                    SELECT 1 FROM NhatKyXacThuc WHERE sinh_vien_id = %s
                )""",
-            (sinh_vien_id, sinh_vien_id),
+            (sinh_vien_id, sinh_vien_id, primary_lop_id, sinh_vien_id, sinh_vien_id, sinh_vien_id),
         )
         if cur.fetchone()[0]:
-            raise HTTPException(409, "Sinh viên đã có lịch sử điểm danh/xác thực; không thể xóa vật lý để giữ nguyên dữ liệu kiểm toán")
+            raise HTTPException(
+                409,
+                "Sinh viên đã có lớp học phần bổ sung, yêu cầu khuôn mặt hoặc dữ liệu điểm danh/xác thực; không thể xóa vật lý",
+            )
         cur.execute("DELETE FROM SinhVien WHERE id = %s", (sinh_vien_id,))
+        _ghi_nhat_ky_quan_tri(
+            cur,
+            admin.uid,
+            "XOA_SV",
+            "SinhVien",
+            str(sinh_vien_id),
+            {"ma_sv": ma_sv, "lop_truoc": primary_lop_id},
+        )
         conn.commit()
     except Exception:
         conn.rollback()
@@ -589,6 +683,8 @@ def mo_dot_diem_danh(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"], teach
     try:
         cur = conn.cursor()
         teacher.require_session(cur, ca_hoc_id, exclusive=True)
+        if da_chot_ca(cur, ca_hoc_id):
+            raise HTTPException(409, "Ca học đã chốt đủ hai lượt, không thể mở lại")
         cur.execute(
             """INSERT INTO DotDiemDanh (ca_hoc_id, loai, trang_thai, mo_luc, giang_vien_id)
                VALUES (%s, %s, 'mo', CURRENT_TIMESTAMP, %s)

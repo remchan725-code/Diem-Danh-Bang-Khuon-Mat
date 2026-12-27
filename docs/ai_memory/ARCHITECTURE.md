@@ -1,6 +1,6 @@
 # ARCHITECTURE — Bản Đồ Kỹ Thuật Hệ Thống (Cho AI Agent)
 
-> **Cập nhật lần cuối:** 2026-12-27 (23:15)
+> **Cập nhật lần cuối:** 2026-12-28 (03:00)
 >
 > **Quy tắc file này:** Mô tả chính xác kiến trúc, schema, API và lệnh chạy **hiện đang tồn tại trong code**. Luôn cập nhật in-place khi thêm/đổi bảng, endpoint hoặc file lõi; giữ **≤ 220 dòng**.
 
@@ -24,7 +24,7 @@
 | Thư mục | Vai trò | Công nghệ chính | Ghi chú quan trọng |
 | :--- | :--- | :--- | :--- |
 | `FaceID-Database/` | Schema, migration, Docker Compose local | PostgreSQL 16 + `pgvector`, Supabase RLS/RPC | Cloud có 13 bảng + RLS + 8 RPC quản trị; Docker Compose local map `5434 -> 5432` (`attendance_db`) |
-| `FaceID-Backend/` | API nghiệp vụ, xác thực GV, mã hóa Fernet, adapter AI | Python 3.12+, FastAPI, `psycopg2`, `cryptography`, `requests` | Process chính `:8000` (`teacher_auth.py` bảo vệ 10 route); `ai_service/insightface_run.py` chạy riêng `:8001` |
+| `FaceID-Backend/` | API nghiệp vụ, xác thực 3 vai trò, mã hóa Fernet, adapter AI | Python 3.12+, FastAPI, `psycopg2`, `cryptography`, `requests` | Process chính `:8000` (`teacher_auth.py` bảo vệ 14/14 route; `db.py` hỗ trợ `DB_SSLMODE`); `ai_service/insightface_run.py` chạy riêng `:8001` |
 | `FaceID-Client/` | Ứng dụng máy điểm danh desktop | PyQt6 (`QStackedWidget`, `QThread`, `QtMultimedia`), OpenCV, SQLite | Toàn bộ gọi API chạy nền (`ApiTaskWorker`/`GuiMaWorker`); hỗ trợ **Mã sinh viên** & **Camera/DroidCam** + phản hồi 3 trạng thái quét; xuất CSV; `mock_api_client.py` khớp hợp đồng 2 lượt; `local_attendance_core.py` chưa nối GUI |
 | `FaceID-Administration/` | Web quản trị *(nằm trong monorepo)* | Vanilla JS (ES Modules), Vite `8.4.6`, `@supabase/supabase-js`, `lucide`, Playwright | Deploy tĩnh tại `https://faceid-admin.vercel.app/` (`dist`); 4 tab (`Sổ điểm danh`, `Lớp học`, `Sinh viên`, `Giảng viên`); phiên chỉ lưu RAM (`persistSession: false`); có `smoke.js` + `qa-auth.js` |
 
@@ -61,15 +61,17 @@
 
 ## 3. Danh Sách Endpoints Hiện Hành
 
-### `FaceID-Backend/main.py` (`127.0.0.1:8000`)
-- **10 route đã bảo vệ bằng `TeacherDep` (`teacher_auth.py` — Bearer JWT Supabase Auth + `NguoiDungHeThong`/`PhanCongGiangVien`):**
+### `FaceID-Backend/main.py` (`127.0.0.1:8000`) — 14/14 route đã có xác thực server-side (`teacher_auth.py`)
+- **10 route bảo vệ bằng `TeacherDep` (Bearer JWT Supabase Auth + `NguoiDungHeThong`/`PhanCongGiangVien`):**
   - `GET /api/v1/lop-hoc`, `GET /api/v1/ca-hoc?lop_id=...`, `GET /api/v1/sinh-vien/tra-cuu/{ma_sv}`
   - `POST /api/v1/diem-danh/ma-sv` (Pha 1, không cần AI Core)
   - `POST /api/v1/diem-danh` (Pha 2, gọi AI Core, lọc SV theo `LopHoc_SinhVien`, `FOR SHARE`, `ON CONFLICT ... DO NOTHING RETURNING id`, đảm bảo `ly_do_tu_choi` không null khi từ chối)
-  - `POST /api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh/{loai}/mo`, `GET .../hang-cho`, `POST .../xac-nhan`
+  - `POST /api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh/{loai}/mo` (chặn mở lại khi `da_chot_ca` đã đủ 2 lượt → HTTP 409), `GET .../hang-cho`, `POST .../xac-nhan`
   - `GET /api/v1/diem-danh/{ca_hoc_id}`, `GET /api/v1/lop-hoc/{lop_id}/chuyen-can`
-- **4 route hồ sơ/khuôn mặt CHƯA gắn auth (chỉ dùng nội bộ, cần khóa trước khi public):**
-  - `POST /api/v1/dang-ky-sinh-vien`, `POST /api/v1/yeu-cau-khuon-mat`, `PUT /api/v1/sinh-vien/{sinh_vien_id}/khuon-mat`, `DELETE /api/v1/sinh-vien/{sinh_vien_id}`
+- **3 route bảo vệ bằng `AdminDep` (`dev_admin` đang hoạt động, `FOR SHARE`, ghi `NhatKyQuanTri`):**
+  - `POST /api/v1/dang-ky-sinh-vien`, `PUT /api/v1/sinh-vien/{sinh_vien_id}/khuon-mat`, `DELETE /api/v1/sinh-vien/{sinh_vien_id}` (khớp chặt điều kiện chặn xóa của `rpc_quan_ly_sinh_vien`)
+- **1 route bảo vệ bằng `StudentDep` (`sinh_vien` đang hoạt động khớp `SinhVien.user_id`, chặn nộp hộ trước khi gọi AI Core):**
+  - `POST /api/v1/yeu-cau-khuon-mat`
 
 ### `FaceID-Backend/ai_service/insightface_run.py` (`127.0.0.1:8001`)
 - `POST /api/v1/register-face`, `POST /api/v1/process-frame`.
@@ -84,7 +86,7 @@
 - **Client:** `FaceID-Client/main_window.py`, `api_client.py`, `camera_worker.py`, `local_attendance_core.py`, `mock_api_client.py` *(tạm demo)*.
 - **Database:** `FaceID-Database/{schema_postgres.sql,migration_admin_from_8.psql,migration_2026_11_25_phase1_sync.sql,admin_functions.sql,student_admin.sql,teacher_admin.sql,class_admin.sql,migration_attendance_by_code.sql,inspect_supabase_schema.sql,docker-compose.yml}`.
 - **Web Admin:** `FaceID-Administration/{index.html,main.js,data.js,classroom.js,students.js,teachers.js,style.css,smoke.js,qa-auth.js,README.md,package.json}`.
-- **Tests:** `tests/{test_local_attendance_core.py,test_gui_ma.py,test_teacher_auth.py,test_attendance_edge_cases.py,test_client_ui_and_mock.py,admin_migration.psql,admin_functions.psql}`.
+- **Tests:** `tests/{test_local_attendance_core.py,test_gui_ma.py,test_teacher_auth.py,test_attendance_edge_cases.py,test_client_ui_and_mock.py,test_backend_auth_and_locks.py,admin_migration.psql,admin_functions.psql}`.
 
 ---
 

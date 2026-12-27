@@ -29,5 +29,5 @@ Chỉ cập nhật khi có thay đổi thực chất, chốt mốc hoặc rút r
 
 - **Shell Windows PowerShell 5.1:** Không dùng `&&`/`||` (dùng `;` và kiểm tra `$LASTEXITCODE`); dùng `npm.cmd`/`npx.cmd` khi ExecutionPolicy chặn `.ps1`; dùng Python tại `.\.venv\Scripts\python.exe`.
 - **Kiểm tra chuẩn trước bàn giao:** Chạy `git diff --check` để bắt trailing whitespace / lỗi cuối file và chạy `.\.venv\Scripts\python.exe -m unittest discover -s tests -v` khi đụng code Python.
-- **Ranh giới Git & tài nguyên cục bộ:** Không tự `git add`/`commit`/`push` khi chưa được giao; không stage/commit thư mục tham chiếu cục bộ `FaceID-Administration-Old/`; tài khoản Antigravity dùng chung nên không gợi ý cài Supabase plugin.
+- **Ranh giới Git & tài nguyên cục bộ:** Không tự `git add`/`commit`/`push` khi chưa được giao; sau mỗi nhiệm vụ chỉnh sửa file hoàn tất, luôn đính kèm sẵn mẫu **lời tóm tắt commit GitHub** (tiêu đề + mô tả ngắn) và danh sách file cần `git add` để chủ dự án copy commit; không stage/commit thư mục tham chiếu cục bộ `FaceID-Administration-Old/`; tài khoản Antigravity dùng chung nên không gợi ý cài Supabase plugin.
 - **Ngân sách rules:** Giữ `.agents/rules/project-bootstrap.md` luôn `< 40 dòng` và `< 3 KB`; mỗi file trong `.agents/rules/` luôn `< 20 KB` và giữ YAML frontmatter hợp lệ (`trigger`, `description`, `globs` nếu cần).

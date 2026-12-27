@@ -6,6 +6,10 @@
 
 ## Lịch Sử Thay Đổi
 
+- **[2026-12-28 | v3.2 | Bổ sung quy ước tự viết lời tóm tắt commit GitHub sau mỗi nhiệm vụ]**
+  - **File cập nhật:** `.agents/rules/memory-maintenance.md` (Mục 3).
+  - **Lý do:** Chủ dự án yêu cầu sau mỗi lần hoàn tất chỉnh sửa file, Antigravity luôn kèm sẵn mẫu lời tóm tắt commit GitHub để copy commit nhanh mà vẫn giữ nguyên quy tắc không tự `git add`/`commit`/`push`.
+
 - **[2026-12-27 | v3.1 | Thiết lập bootstrap `always_on` & cơ chế tự học phân luồng 3 nhánh cho Antigravity]**
   - **File tạo/cập nhật:** Tạo `.agents/rules/project-bootstrap.md` (`trigger: always_on`, `< 40 dòng`, `< 3 KB`); cập nhật `.agents/rules/memory-maintenance.md` và `docs/ai_memory/README.md`.
   - **Lý do:** Chuẩn hóa tự nạp ngữ cảnh đầu phiên (`PROTOCOL.md`, `CURRENT_STATE.md`, cuối `nhật ký dự án.txt`, `git status --short`) và phân luồng tự học 3 nhánh (dùng chung mọi AI → `docs/ai_memory/*`; bàn giao con người/đồng đội → append `nhật ký dự án.txt`; bài học vận hành riêng Antigravity → gom trong `.agents/rules/` hiện có) mà không tạo lại `AGENTS.md`/`CLAUDE.md`/`CODEX.md`/`GEMINI.md` và không sửa `PROTOCOL.md`.

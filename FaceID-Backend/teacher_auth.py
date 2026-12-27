@@ -1,4 +1,4 @@
-"""Kiểm tra danh tính với Supabase Auth và phân quyền theo ca học."""
+"""Kiểm tra danh tính với Supabase Auth và phân quyền vai trò từ PostgreSQL."""
 import os
 from contextlib import closing
 from dataclasses import dataclass
@@ -40,7 +40,46 @@ class Teacher:
         return row[0]
 
 
-def current_teacher(auth: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False))):
+@dataclass(frozen=True)
+class AdminUser:
+    uid: str
+
+    def require_active(self, cur):
+        """Khóa chia sẻ bản ghi quản trị viên đến cuối giao dịch để chống thu hồi quyền giữa chừng."""
+        cur.execute(
+            """SELECT 1 FROM NguoiDungHeThong
+               WHERE user_id = %s AND is_active AND vai_tro = 'dev_admin'
+               FOR SHARE""",
+            (self.uid,),
+        )
+        if not cur.fetchone():
+            raise HTTPException(403, "Quyền quản trị viên không còn hiệu lực")
+
+
+@dataclass(frozen=True)
+class StudentUser:
+    uid: str
+    sinh_vien_id: int
+    ma_sv: str
+
+    def require_own_profile(self, cur, sinh_vien_id: int):
+        if sinh_vien_id != self.sinh_vien_id:
+            raise HTTPException(403, "Bạn chỉ được thao tác trên hồ sơ của chính mình")
+        cur.execute(
+            """SELECT s.id, s.ma_sv FROM NguoiDungHeThong u
+               JOIN SinhVien s ON s.user_id = u.user_id
+               WHERE u.user_id = %s AND u.is_active AND u.vai_tro = 'sinh_vien'
+                 AND s.id = %s
+               FOR SHARE OF u, s""",
+            (self.uid, sinh_vien_id),
+        )
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(403, "Tài khoản sinh viên không còn hiệu lực hoặc chưa liên kết hồ sơ")
+        return row
+
+
+def _verify_supabase_uid(auth: HTTPAuthorizationCredentials | None) -> str:
     unauthorized = HTTPException(401, "Vui lòng đăng nhập lại", headers={"WWW-Authenticate": "Bearer"})
     if not auth or not auth.credentials.isascii() or any(c.isspace() for c in auth.credentials):
         raise unauthorized
@@ -60,10 +99,13 @@ def current_teacher(auth: HTTPAuthorizationCredentials | None = Depends(HTTPBear
         if response.status_code != 200:
             raise unavailable
         user = response.json()
-        uid = str(UUID(user["id"]))
+        return str(UUID(user["id"]))
     except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError):
         raise unavailable from None
 
+
+def current_teacher(auth: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False))):
+    uid = _verify_supabase_uid(auth)
     try:
         with closing(get_connection()) as conn, conn.cursor() as cur:
             cur.execute(
@@ -79,4 +121,41 @@ def current_teacher(auth: HTTPAuthorizationCredentials | None = Depends(HTTPBear
     return Teacher(uid, classes)
 
 
+def current_admin(auth: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False))):
+    uid = _verify_supabase_uid(auth)
+    try:
+        with closing(get_connection()) as conn, conn.cursor() as cur:
+            cur.execute(
+                """SELECT 1 FROM NguoiDungHeThong
+                   WHERE user_id = %s AND is_active AND vai_tro = 'dev_admin'""",
+                (uid,),
+            )
+            ok = cur.fetchone() is not None
+    except psycopg2.Error:
+        raise HTTPException(503, "Không thể kiểm tra quyền quản trị viên") from None
+    if not ok:
+        raise HTTPException(403, "Chỉ quản trị viên đang hoạt động mới được thực hiện thao tác này")
+    return AdminUser(uid)
+
+
+def current_student(auth: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False))):
+    uid = _verify_supabase_uid(auth)
+    try:
+        with closing(get_connection()) as conn, conn.cursor() as cur:
+            cur.execute(
+                """SELECT s.id, s.ma_sv FROM NguoiDungHeThong u
+                   JOIN SinhVien s ON s.user_id = u.user_id
+                   WHERE u.user_id = %s AND u.is_active AND u.vai_tro = 'sinh_vien'""",
+                (uid,),
+            )
+            row = cur.fetchone()
+    except psycopg2.Error:
+        raise HTTPException(503, "Không thể kiểm tra hồ sơ sinh viên") from None
+    if not row:
+        raise HTTPException(403, "Tài khoản sinh viên chưa được kích hoạt hoặc chưa liên kết hồ sơ")
+    return StudentUser(uid, row[0], row[1])
+
+
 TeacherDep = Annotated[Teacher, Depends(current_teacher)]
+AdminDep = Annotated[AdminUser, Depends(current_admin)]
+StudentDep = Annotated[StudentUser, Depends(current_student)]
