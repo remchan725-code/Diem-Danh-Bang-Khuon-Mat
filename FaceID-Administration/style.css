@@ -91,3 +91,14 @@ dialog form,dialog label{min-width:0}
 .directory td:nth-child(5){grid-column:2/-1}
 .directory tr{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 0}
 }
+.teacherRow{display:grid;grid-template-columns:1.4fr 1fr 2fr;gap:16px;align-items:center;padding:18px 24px;border-top:1px solid #dce3ea;overflow-wrap:anywhere;line-height:1.8}
+.teacherRow span{margin-left:8px}
+.actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px}
+.actions button{padding:9px}
+[data-op=KHOA_GV],[data-op=THU_HOI]{color:#a62940}
+@media(max-width:950px){
+.teacherRow{grid-template-columns:minmax(0,1fr);padding:14px;gap:8px}
+.actions{justify-content:flex-start}
+nav{width:96%}
+nav button{padding:12px 8px;flex:1}
+}

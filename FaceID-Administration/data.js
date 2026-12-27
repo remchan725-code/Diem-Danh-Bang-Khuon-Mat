@@ -15,10 +15,10 @@ export async function read(query){
  if(error) throw error
  return data
 }
-export async function pages(table,columns,filter=q=>q){
+export async function pages(table,columns,filter=q=>q,order='id'){
  const all=[]
  for(;;){
- const rows=await read(filter(db.from(table).select(columns)).order('id').range(all.length,all.length+499))
+ const rows=await read(filter(db.from(table).select(columns)).order(order).range(all.length,all.length+499))
  all.push(...rows)
  if(rows.length<500)return all
  }

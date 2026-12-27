@@ -66,7 +66,7 @@ BEGIN
     PERFORM pg_temp.expect_error('SELECT rpc_doi_ca_hoc(202,CURRENT_DATE,''09:00'',''10:00'',''QA'')','42501');
     PERFORM pg_temp.expect_error('SELECT rpc_dieu_chinh_diem_danh(102,''vang'',''QA'')','42501');
     PERFORM set_config('request.jwt.claim.sub',lpad('3',32,'0'),true);
-    UPDATE nguoidunghethong SET is_active=false WHERE user_id=lpad('2',32,'0')::uuid;
+    ASSERT rpc_quan_ly_giang_vien('KHOA_GV',lpad('2',32,'0')::uuid);
     PERFORM set_config('request.jwt.claim.sub',lpad('2',32,'0'),true);
     PERFORM pg_temp.expect_error('SELECT rpc_doi_ca_hoc(202,CURRENT_DATE,''09:00'',''10:00'',''QA'')','42501');
     PERFORM pg_temp.expect_error('SELECT rpc_dieu_chinh_diem_danh(102,''vang'',''QA'')','42501');

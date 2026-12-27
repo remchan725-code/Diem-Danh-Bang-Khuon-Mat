@@ -87,6 +87,7 @@ async function refresh(id){
 const time=t=>t?.slice(0,5)||'—'
 const name=r=>r.sinhvien?.ho_ten||'Sinh viên #'+r.sinh_vien_id
 import {students} from './students'
+import {teachers} from './teachers'
 function render(){
  filter=query=''
  main.innerHTML=`<header>${brand}<span>${demo?'Dữ liệu mẫu':profile.admin?'Quản trị viên':'Giảng viên'}</span><b>${esc(profile.ho_ten)}</b>
@@ -100,7 +101,14 @@ function render(){
  if(profile.admin){
  $('article').insertAdjacentHTML('beforebegin','<nav><button aria-pressed="true">Sổ điểm danh</button><button id="students">Sinh viên</button></nav>')
  $('nav button').onclick=()=>refresh(session?.id)
- $('#students').onclick=()=>students({esc,notice,dialog})
+ $('nav').insertAdjacentHTML('beforeend','<button id="teachers">Giảng viên</button>')
+ for(const [id,show] of Object.entries({students,teachers})){
+  $('#'+id).onclick=()=>{
+   document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',b.id===id))
+   $('article').replaceWith(document.createElement('article'))
+   show({esc,notice,dialog})
+  }
+ }
  }
  $('#reload').onclick=()=>refresh(session?.id)
  if(!demo){

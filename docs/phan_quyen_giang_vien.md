@@ -99,3 +99,22 @@ Với 23505 khi dời ca, yêu cầu chọn lịch khác. Các mã này là SQLS
 Hàm dời ca hiện chặn ca có lượt đang mở, có thời điểm mở hoặc đóng, hoặc
 đã có lịch sử điểm danh. Cần xác nhận riêng quy định về lịch trong quá khứ
 và các khoảng giờ giao nhau trước khi triển khai.
+
+## Giảng viên và phân công
+
+Với quyền dev_admin, chọn Giảng viên → Liên kết giảng viên. Dùng UUID của
+tài khoản Supabase Auth đã xác nhận email, chưa có vai trò hoặc liên kết
+sinh viên. Đối chiếu email hiển thị trước khi phân công. Nếu chưa có lớp,
+dùng Sinh viên → Thêm lớp. Chọn Phân công trên dòng giảng viên và xác nhận
+đúng tên lớp cùng ID. Thu hồi chỉ gỡ lớp được chọn.
+
+Khóa đặt is_active=false trong hệ thống điểm danh, giữ các lớp đã giao.
+Đây không phải lệnh khóa Supabase Auth. Dữ liệu đã tải có thể vẫn còn trên
+màn hình, các truy vấn mới kiểm tra lại quyền. Mở khóa phục hồi những phân
+công còn lại. RPC rpc_quan_ly_giang_vien kiểm tra vai trò quản trị và ghi
+nhật ký trong cùng giao dịch. Không dùng lệnh ghi trực tiếp từ trình duyệt
+vào nguoidunghethong hoặc phanconggiangvien.
+
+Cài mới dùng migration_admin_from_8.psql. Hệ thống đã có các bảng quản trị
+và hàm phân quyền có thể nạp teacher_admin.sql. npm run test:auth trong
+FaceID-Administration chạy bằng Docker và Edge. Không cần gửi email thật.

@@ -51,7 +51,7 @@ try{
  },['-p','127.0.0.1::9999'])
  const authUrl=endpoint(auth,9999)
  await ready(async()=> (await fetch(authUrl+'/health')).ok)
- for(const email of ['teacher@example.com','admin@example.com']){
+ for(const email of ['teacher@example.com','admin@example.com','second@example.com']){
  const response=await fetch(authUrl+'/signup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})})
  assert.equal(response.status,200)
  }
@@ -61,7 +61,7 @@ try{
  ALTER TABLE SinhVien DROP COLUMN user_id;
  \i /schema/migration_admin_from_8.psql
  INSERT INTO nguoidunghethong(user_id,email,ho_ten,vai_tro)
- SELECT id,email,email,CASE WHEN email='teacher@example.com' THEN 'giang_vien' ELSE 'dev_admin' END FROM auth.users;
+ SELECT id,email,email,CASE WHEN email='teacher@example.com' THEN 'giang_vien' ELSE 'dev_admin' END FROM auth.users WHERE email<>'second@example.com';
  INSERT INTO lophoc(ten_lop) VALUES ('QA1'),('QA2');
  INSERT INTO sinhvien(ma_sv,ho_ten,lop_id) VALUES ('SV1','An',1),('SV2','Binh',2);
  INSERT INTO phanconggiangvien(giang_vien_id,lop_id) SELECT id,1 FROM auth.users WHERE email='teacher@example.com';
@@ -94,6 +94,7 @@ try{
  await page.goto(server.resolvedUrls.local[0])
  await login('teacher')
  assert.equal(await page.locator('#students').count(),0)
+ assert.equal(await page.locator('#teachers').count(),0)
  sql(`BEGIN;
  SELECT set_config('request.jwt.claims',json_build_object('sub',id)::text,true)
  FROM auth.users WHERE email='teacher@example.com';
@@ -182,7 +183,49 @@ try{
  await page.waitForSelector('dialog',{state:'hidden'})
  assert.equal(sql("SELECT count(*) FROM sinhvien"),'2')
  assert.equal(sql("SELECT count(*) FROM nhatkyquantri"),'6')
- console.log('Auth, RLS, RPC, students and audit OK')
+ const uid=sql("select id from auth.users where email='second@example.com'")
+ await page.click('#teachers')
+ async function submitTeacher(){
+  await page.click('dialog .primary')
+  await page.waitForSelector('dialog',{state:'hidden'})
+  await page.waitForSelector('.teacherRow')
+ }
+ await page.click('#linkTeacher')
+ await page.fill('[name=p_user_id]',uid)
+ await page.fill('[name=p_ho_ten]','Đức Anh')
+ await submitTeacher()
+ await page.fill('.faculty input','duc anh')
+ assert.equal(await page.locator('.teacherRow').count(),1)
+ await page.click('[data-op=SUA_GV]')
+ await page.fill('[name=p_ho_ten]','Đức Anh QA')
+ await submitTeacher()
+ await page.click('[data-op=PHAN_CONG]')
+ await page.selectOption('[name=p_lop_id]','2')
+ await submitTeacher()
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+ const admin=sql("select id from auth.users where email='admin@example.com'")
+ function asUser(id,query){
+  return sql(`BEGIN; SET LOCAL ROLE authenticated; SET LOCAL "request.jwt.claims"='{"sub":"${id}"}'; ${query}; ROLLBACK;`)
+ }
+ const scope=()=>asUser(uid,'SELECT id FROM lophoc')
+ assert.equal(scope(),'2')
+ assert.equal(asUser(admin,`SELECT rpc_quan_ly_giang_vien('PHAN_CONG','${uid}',null,2)`),'f')
+ asUser(uid,`DO $$ BEGIN
+   PERFORM rpc_quan_ly_giang_vien('KHOA_GV','${admin}');
+   RAISE EXCEPTION 'Teacher administration allowed';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END $$`)
+ await page.click('[data-op=KHOA_GV]')
+ await submitTeacher()
+ assert.equal(scope(),'')
+ await page.click('[data-op=MO_GV]')
+ await submitTeacher()
+ assert.equal(scope(),'2')
+ await page.click('[data-op=THU_HOI]')
+ await page.selectOption('[name=p_lop_id]','2')
+ await submitTeacher()
+ assert.equal(scope(),'')
+ assert.equal(sql(`SELECT count(*) FROM nhatkyquantri WHERE nguoi_thuc_hien='${admin}' AND doi_tuong_id='${uid}'`),'6')
+ console.log('Auth, RLS, RPC, students, teachers and audit OK')
 }finally{
  try{
  await browser?.close()

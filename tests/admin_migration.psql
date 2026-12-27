@@ -51,8 +51,11 @@ BEGIN
         ASSERT (SELECT array_agg(lop_id) FROM CaHoc) = ARRAY[i];
         ASSERT (SELECT array_agg(lop_id) FROM PhanCongGiangVien) = ARRAY[i];
         ASSERT (SELECT array_agg(lop_id) FROM v_sinh_vien_an_toan) = ARRAY[i];
-        UPDATE NguoiDungHeThong SET vai_tro = 'dev_admin' WHERE user_id=auth.uid();
-        ASSERT NOT FOUND;
+        BEGIN
+            UPDATE NguoiDungHeThong SET vai_tro = 'dev_admin' WHERE user_id=auth.uid();
+            RAISE EXCEPTION 'Direct role update allowed';
+        EXCEPTION WHEN insufficient_privilege THEN NULL;
+        END;
         BEGIN
             INSERT INTO PhanCongGiangVien(giang_vien_id,lop_id) VALUES(auth.uid(),3-i);
             RAISE EXCEPTION 'Teacher self-assigned another class';
@@ -63,8 +66,7 @@ BEGIN
     ASSERT (SELECT count(*) FROM PhanCongGiangVien) = 0;
     PERFORM set_config('request.jwt.claim.sub', lpad('3',32,'0'), true);
     ASSERT (SELECT count(*) FROM LopHoc) = 2;
-    UPDATE NguoiDungHeThong SET is_active=false WHERE user_id=lpad('1',32,'0')::uuid;
-    ASSERT FOUND;
+    ASSERT rpc_quan_ly_giang_vien('KHOA_GV',lpad('1',32,'0')::uuid);
     PERFORM set_config('request.jwt.claim.sub', lpad('1',32,'0'), true);
     ASSERT (SELECT count(*) FROM LopHoc) = 0;
 END $$;
