@@ -1,6 +1,6 @@
 # ARCHITECTURE — Bản Đồ Kỹ Thuật Hệ Thống (Cho AI Agent)
 
-> **Cập nhật lần cuối:** 2026-12-27
+> **Cập nhật lần cuối:** 2026-12-27 (22:30)
 >
 > **Quy tắc file này:** Mô tả chính xác kiến trúc, schema, API và lệnh chạy **hiện đang tồn tại trong code**. Luôn cập nhật in-place khi thêm/đổi bảng, endpoint hoặc file lõi; giữ **≤ 220 dòng**.
 
@@ -23,10 +23,10 @@
 
 | Thư mục | Vai trò | Công nghệ chính | Ghi chú quan trọng |
 | :--- | :--- | :--- | :--- |
-| `FaceID-Database/` | Schema, migration, Docker Compose local | PostgreSQL 16 + `pgvector`, Supabase RLS/RPC | Cloud có 13 bảng + RLS + 4 hàm quản trị + `rpc_quan_ly_sinh_vien`; Docker Compose local map `5434 -> 5432` (`attendance_db`) |
+| `FaceID-Database/` | Schema, migration, Docker Compose local | PostgreSQL 16 + `pgvector`, Supabase RLS/RPC | Cloud có 13 bảng + RLS + 8 RPC quản trị; Docker Compose local map `5434 -> 5432` (`attendance_db`) |
 | `FaceID-Backend/` | API nghiệp vụ, xác thực GV, mã hóa Fernet, adapter AI | Python 3.12+, FastAPI, `psycopg2`, `cryptography`, `requests` | Process chính `:8000` (`teacher_auth.py` bảo vệ 10 route); `ai_service/insightface_run.py` chạy riêng `:8001` |
 | `FaceID-Client/` | Ứng dụng máy điểm danh desktop | PyQt6 (`QStackedWidget`, `QThread`, `QtMultimedia`), OpenCV, SQLite | Hỗ trợ **Mã sinh viên** (`GuiMaWorker`) & **Camera/DroidCam**; đăng nhập/đăng xuất GV; xuất CSV; `local_attendance_core.py` chưa nối GUI |
-| `FaceID-Administration/` | Web quản trị *(nằm trong monorepo)* | Vanilla JS (ES Modules), Vite `8.4.6`, `@supabase/supabase-js`, `lucide`, Playwright | Deploy tĩnh tại `https://faceid-admin.vercel.app/` (`dist`); phiên chỉ lưu RAM (`persistSession: false`); fallback dữ liệu mẫu khi thiếu `.env.local`; có `smoke.js` + `qa-auth.js` |
+| `FaceID-Administration/` | Web quản trị *(nằm trong monorepo)* | Vanilla JS (ES Modules), Vite `8.4.6`, `@supabase/supabase-js`, `lucide`, Playwright | Deploy tĩnh tại `https://faceid-admin.vercel.app/` (`dist`); 4 tab (`Sổ điểm danh`, `Lớp học`, `Sinh viên`, `Giảng viên`); phiên chỉ lưu RAM (`persistSession: false`); có `smoke.js` + `qa-auth.js` |
 
 ---
 
@@ -45,16 +45,17 @@
 8. **`YeuCauDangKyKhuonMat`**: Hàng chờ duyệt mẫu khuôn mặt SV tự nộp (`vector_tho_tam`, `vector_khuon_mat_tam`, `anh_xem_truoc_base64` tạm — xóa ngay khi duyệt/từ chối, `trang_thai`: `cho_duyet`/`da_duyet`/`tu_choi`, unique index chỉ 1 yêu cầu `cho_duyet`/SV).
 9. **`NhatKyXacThuc`**: Audit log **chỉ đọc** lưu mọi lần xác thực AI (`ket_qua`: `chap_nhan`/`tu_choi`/`khong_xac_dinh`, `ly_do_tu_choi` bắt buộc khi `tu_choi`, `diem_khuon_mat`, `diem_song`, `model_version`, `device_id`, `request_id` UNIQUE).
 
-### 4 bảng quản trị, bảo mật RLS & RPC (`migration_admin_from_8.psql`, `admin_functions.sql`, `student_admin.sql`)
+### 4 bảng quản trị, bảo mật RLS & RPC (`migration_admin_from_8.psql`, `admin_functions.sql`, `student_admin.sql`, `teacher_admin.sql`, `class_admin.sql`)
 - **4 bảng quản trị:** `NguoiDungHeThong` (`vai_tro`: `dev_admin`/`giang_vien`/`sinh_vien`, `is_active`), `PhanCongGiangVien`, `CauHinhQuyenGiangVien` (`id = 1`, 2 công tắc mặc định `FALSE`), `NhatKyQuanTri` (`REVOKE INSERT` từ `authenticated` — chỉ RPC/server ghi).
-- **Bảo vệ sinh trắc học:** `REVOKE ALL` quyền bảng thừa từ `anon`/`authenticated`/`PUBLIC`; `SinhVien` chỉ `GRANT SELECT` các cột an toàn và `REVOKE DELETE` từ `authenticated`. Trình duyệt chỉ đọc qua view `v_sinh_vien_an_toan` và `v_yeu_cau_khuon_mat_an_toan` (`security_invoker = true`).
-- **Hàm & RPC:**
+- **Siết quyền ghi trực tiếp:** `REVOKE ALL` quyền thừa từ `anon`/`authenticated`/`PUBLIC`; thu hồi `INSERT/UPDATE/DELETE` từ `authenticated` trên `nguoidunghethong`, `phanconggiangvien`, `lophoc`, `lophoc_sinhvien` và `DELETE` trên `sinhvien`; trình duyệt chỉ đọc SV/yêu cầu qua view `v_sinh_vien_an_toan` và `v_yeu_cau_khuon_mat_an_toan` (`security_invoker = true`).
+- **Hàm & RPC nghiệp vụ:**
   - `prevent_role_escalation()` (trigger `BEFORE UPDATE` trên `NguoiDungHeThong`, không tạo trigger trên `auth.users`).
-  - `sync_auth_user_email()` -> `boolean` (đồng bộ email đã xác nhận của chính user).
-  - `rpc_doi_ca_hoc(...)` -> `jsonb {id, changed}` (chặn ca đã mở/có lịch sử, bắt buộc lý do, ghi `NhatKyQuanTri`).
-  - `rpc_dieu_chinh_diem_danh(...)` -> `jsonb {id, changed}` (chỉ sửa sau khi chốt 2 lượt; thiếu mốc chỉ cho `vang`; đặt `is_synced = false`; ghi `NhatKyQuanTri`).
-  - `rpc_quan_ly_sinh_vien(p_action, ...)` -> `int` (chỉ `dev_admin`: `THEM_LOP`/`THEM_SV`/`SUA_SV`/`XOA_SV` có điều kiện, giữ mã cố định, ghi `NhatKyQuanTri`).
-  - `rpc_duyet_yeu_cau_khuon_mat(p_yeu_cau_id, p_quyet_dinh, p_ly_do)` -> `jsonb` (chốt vector sang `SinhVien` nếu duyệt, xóa ảnh/vector tạm, ghi `NhatKyQuanTri`).
+  - `sync_auth_user_email()` -> `boolean`.
+  - `rpc_doi_ca_hoc(...)` -> `jsonb {id, changed}` & `rpc_dieu_chinh_diem_danh(...)` -> `jsonb {id, changed}`.
+  - `rpc_quan_ly_sinh_vien(p_action, ...)` -> `int` (`THEM_LOP`/`THEM_SV`/`SUA_SV`/`XOA_SV`).
+  - `rpc_quan_ly_giang_vien(p_action, p_user_id, ...)` -> `boolean` (`THEM_GV`/`SUA_GV`/`KHOA_GV`/`MO_GV`/`PHAN_CONG`/`THU_HOI`, chặn tự sửa chính mình).
+  - `rpc_danh_sach_lop()` -> `TABLE(id, ten_lop, so_sv, so_ca, giang_vien)` & `rpc_quan_ly_lop(p_action, ...)` -> `boolean` (`SUA_LOP`/`XOA_LOP`/`GHI_DANH`/`HUY_GHI_DANH`).
+  - `rpc_duyet_yeu_cau_khuon_mat(p_yeu_cau_id, p_quyet_dinh, p_ly_do)` -> `jsonb`.
 
 ---
 
@@ -64,10 +65,8 @@
 - **10 route đã bảo vệ bằng `TeacherDep` (`teacher_auth.py` — Bearer JWT Supabase Auth + `NguoiDungHeThong`/`PhanCongGiangVien`):**
   - `GET /api/v1/lop-hoc`, `GET /api/v1/ca-hoc?lop_id=...`, `GET /api/v1/sinh-vien/tra-cuu/{ma_sv}`
   - `POST /api/v1/diem-danh/ma-sv` (Pha 1, không cần AI Core)
-  - `POST /api/v1/diem-danh` (Pha 2, gọi AI Core, lọc SV theo `LopHoc_SinhVien`, `FOR SHARE`, `ON CONFLICT ... DO NOTHING RETURNING id`)
-  - `POST /api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh/{loai}/mo`
-  - `GET /api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh/{loai}/hang-cho`
-  - `POST /api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh/{loai}/xac-nhan` (khi đủ 2 lượt đóng: chỉ `1–1` = `co_mat`, còn lại + SV chưa gửi mã = `vang`)
+  - `POST /api/v1/diem-danh` (Pha 2, gọi AI Core, lọc SV theo `LopHoc_SinhVien`, `FOR SHARE`, `ON CONFLICT ... DO NOTHING RETURNING id`, đảm bảo `ly_do_tu_choi` không null khi từ chối)
+  - `POST /api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh/{loai}/mo`, `GET .../hang-cho`, `POST .../xac-nhan`
   - `GET /api/v1/diem-danh/{ca_hoc_id}`, `GET /api/v1/lop-hoc/{lop_id}/chuyen-can`
 - **4 route hồ sơ/khuôn mặt CHƯA gắn auth (chỉ dùng nội bộ, cần khóa trước khi public):**
   - `POST /api/v1/dang-ky-sinh-vien`, `POST /api/v1/yeu-cau-khuon-mat`, `PUT /api/v1/sinh-vien/{sinh_vien_id}/khuon-mat`, `DELETE /api/v1/sinh-vien/{sinh_vien_id}`
@@ -83,9 +82,9 @@
 - **Quản trị chung:** `PROTOCOL.md`, `nhật ký dự án.txt`, `docs/phan_quyen_giang_vien.md`, `docs/kien-truc.html`, `docs/ai_memory/*`.
 - **Backend:** `FaceID-Backend/main.py`, `teacher_auth.py`, `db.py`, `crypto_utils.py`, `ai_core_client.py`, `ai_service/insightface_run.py`.
 - **Client:** `FaceID-Client/main_window.py`, `api_client.py`, `camera_worker.py`, `local_attendance_core.py`, `mock_api_client.py` *(tạm demo)*.
-- **Database:** `FaceID-Database/schema_postgres.sql`, `migration_admin_from_8.psql`, `migration_2026_11_25_phase1_sync.sql`, `admin_functions.sql`, `student_admin.sql`, `migration_attendance_by_code.sql`, `inspect_supabase_schema.sql`, `docker-compose.yml`.
-- **Web Admin:** `FaceID-Administration/{index.html,main.js,data.js,students.js,style.css,smoke.js,qa-auth.js,README.md,package.json}`.
-- **Tests:** `tests/{test_local_attendance_core.py,test_gui_ma.py,test_teacher_auth.py,admin_migration.psql,admin_functions.psql}`.
+- **Database:** `FaceID-Database/{schema_postgres.sql,migration_admin_from_8.psql,migration_2026_11_25_phase1_sync.sql,admin_functions.sql,student_admin.sql,teacher_admin.sql,class_admin.sql,migration_attendance_by_code.sql,inspect_supabase_schema.sql,docker-compose.yml}`.
+- **Web Admin:** `FaceID-Administration/{index.html,main.js,data.js,classroom.js,students.js,teachers.js,style.css,smoke.js,qa-auth.js,README.md,package.json}`.
+- **Tests:** `tests/{test_local_attendance_core.py,test_gui_ma.py,test_teacher_auth.py,test_attendance_edge_cases.py,admin_migration.psql,admin_functions.psql}`.
 
 ---
 
@@ -107,6 +106,6 @@ npm.cmd run dev        # giao diện mẫu nếu thiếu .env.local, hoặc nố
 npm.cmd run build; npm.cmd test       # đóng gói + smoke Edge 1366/375px
 npm.cmd run test:auth                 # QA Auth/RLS/RPC/Audit với Docker pgvector + GoTrue + PostgREST
 
-# 4. Kiểm thử SQL migration & 4 hàm quản trị (trong container pgvector QA trống)
+# 4. Kiểm thử SQL migration & hàm quản trị (trong container pgvector QA trống)
 psql -X -h 127.0.0.1 -p 55439 -U postgres -d faceid_admin_qa -f tests/admin_migration.psql
 ```

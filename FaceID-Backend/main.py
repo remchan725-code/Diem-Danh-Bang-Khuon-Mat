@@ -357,6 +357,8 @@ def xoa_sinh_vien(sinh_vien_id: int):
  
 def ghi_audit_log(cur, ca_hoc_id, sinh_vien_id, ket_qua_goc, khoang_cach, ly_do=None):
     ket_qua_chuan = ANH_XA_KET_QUA[ket_qua_goc]
+    if ket_qua_chuan == "tu_choi" and (ly_do is None or not str(ly_do).strip()):
+        ly_do = ket_qua_goc
     diem = round(1 - khoang_cach / 2, 4) if khoang_cach is not None else None
     cur.execute(
         """
@@ -508,7 +510,14 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
 
             if khoang_cach > NGUONG_KHOP:
                 # Có ứng viên nhưng không đủ giống
-                ghi_audit_log(cur, payload.ca_hoc_id, sinh_vien_id, "khong_du_giong", khoang_cach)
+                ghi_audit_log(
+                    cur,
+                    payload.ca_hoc_id,
+                    sinh_vien_id,
+                    "khong_du_giong",
+                    khoang_cach,
+                    ly_do="khong_du_giong",
+                )
                 ket_qua.append({
                     "nhan_dien": False,
                     "ket_qua": "khong_du_giong",
@@ -557,10 +566,6 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
         conn.commit()
 
     except pg_errors.OperationalError as e:
-        # Mất kết nối DB, timeout, server down
-        conn.rollback()
-        raise HTTPException(status_code=503, detail=f"Database khong san sang: {e}")
-    except pg_errors.IntegrityError as e:
         # Mất kết nối DB, timeout, server down
         conn.rollback()
         raise HTTPException(status_code=503, detail=f"Database khong san sang: {e}")

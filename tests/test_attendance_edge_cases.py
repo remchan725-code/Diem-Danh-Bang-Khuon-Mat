@@ -1,0 +1,168 @@
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "FaceID-Backend"))
+sys.path.insert(0, str(ROOT / "FaceID-Client"))
+
+from fastapi.testclient import TestClient
+from psycopg2 import errors as pg_errors
+
+import main
+from teacher_auth import Teacher, current_teacher
+import main_window as ui
+
+
+class _FakeAttendanceCursor:
+    """Giả lập cursor PostgreSQL có ép ràng buộc chk_ly_do_tu_choi như schema thật."""
+
+    def __init__(self, *, match_rows, fail_on_audit=None):
+        self.match_rows = match_rows
+        self.fail_on_audit = fail_on_audit
+        self.audit_params = []
+        self.queue_inserts = 0
+        self._next_fetchone = None
+        self._next_fetchall = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+    def execute(self, sql, params=None):
+        normalized = " ".join(sql.split()).lower()
+        if normalized.startswith("select lop_id from cahoc"):
+            self._next_fetchone = (1,)
+        elif "from nguoidunghethong" in normalized and "phanconggiangvien" in normalized:
+            self._next_fetchone = (1,)
+        elif "from dotdiemdanh" in normalized:
+            self._next_fetchone = (10,)
+        elif "with face_vecs" in normalized:
+            self._next_fetchall = list(self.match_rows)
+        elif "insert into nhatkyxacthuc" in normalized:
+            if self.fail_on_audit is not None:
+                raise self.fail_on_audit
+            ket_qua = params[2]
+            ly_do = params[3]
+            if ket_qua == "tu_choi" and ly_do is None:
+                raise pg_errors.CheckViolation("new row violates check constraint chk_ly_do_tu_choi")
+            self.audit_params.append(params)
+        elif "insert into hangchodiemdanh" in normalized:
+            self.queue_inserts += 1
+            self._next_fetchone = (99,)
+
+    def fetchone(self):
+        return self._next_fetchone
+
+    def fetchall(self):
+        return self._next_fetchall
+
+
+class _FakeConn:
+    def __init__(self, cursor):
+        self._cursor = cursor
+        self.committed = False
+        self.rolled_back = False
+
+    def cursor(self):
+        return self._cursor
+
+    def commit(self):
+        self.committed = True
+
+    def rollback(self):
+        self.rolled_back = True
+
+    def close(self):
+        pass
+
+
+class AttendanceEdgeCaseTests(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(main.app)
+        self.addCleanup(self.client.close)
+        main.app.dependency_overrides[current_teacher] = lambda: Teacher(
+            "00000000-0000-0000-0000-000000000001", (1,)
+        )
+        self.addCleanup(main.app.dependency_overrides.clear)
+
+    def test_ghi_audit_log_guarantees_reason_for_tu_choi(self):
+        cur = Mock()
+        main.ghi_audit_log(cur, 1, 2, "khong_du_giong", 0.72)
+        params = cur.execute.call_args[0][1]
+        self.assertEqual(params[2], "tu_choi")
+        self.assertTrue(params[3])
+
+    def test_stranger_face_writes_rejection_reason_and_returns_200(self):
+        cursor = _FakeAttendanceCursor(match_rows=[(1, 5, "Nguyen Van A", 0.72)])
+        conn_check = _FakeConn(_FakeAttendanceCursor(match_rows=[]))
+        conn_main = _FakeConn(cursor)
+        face = {"vector": [0.1] * 512, "bbox": [10, 20, 110, 120]}
+
+        with patch("main.get_connection", side_effect=[conn_check, conn_main]), \
+             patch("main.ai_core_client.process_frame", return_value=[face]):
+            resp = self.client.post(
+                "/api/v1/diem-danh",
+                json={"ca_hoc_id": 1, "frame_base64": "qa", "loai_dot": "dau_gio"},
+            )
+
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        self.assertEqual(body["so_mat_thay"], 1)
+        self.assertFalse(body["ket_qua"][0]["nhan_dien"])
+        self.assertEqual(body["ket_qua"][0]["ket_qua"], "khong_du_giong")
+        self.assertEqual(cursor.queue_inserts, 0)
+        self.assertEqual(len(cursor.audit_params), 1)
+        self.assertEqual(cursor.audit_params[0][2], "tu_choi")
+        self.assertIsNotNone(cursor.audit_params[0][3])
+        self.assertTrue(conn_main.committed)
+
+    def test_integrity_error_returns_400_and_operational_error_returns_503(self):
+        face = {"vector": [0.1] * 512, "bbox": [0, 0, 50, 50]}
+
+        for exc, expected_status in [
+            (pg_errors.CheckViolation("bad data"), 400),
+            (pg_errors.OperationalError("db down"), 503),
+        ]:
+            conn_check = _FakeConn(_FakeAttendanceCursor(match_rows=[]))
+            conn_main = _FakeConn(
+                _FakeAttendanceCursor(match_rows=[(1, 5, "Nguyen Van A", 0.72)], fail_on_audit=exc)
+            )
+            with patch("main.get_connection", side_effect=[conn_check, conn_main]), \
+                 patch("main.ai_core_client.process_frame", return_value=[face]):
+                resp = self.client.post(
+                    "/api/v1/diem-danh",
+                    json={"ca_hoc_id": 1, "frame_base64": "qa", "loai_dot": "dau_gio"},
+                )
+            self.assertEqual(resp.status_code, expected_status, resp.text)
+            self.assertTrue(conn_main.rolled_back)
+
+
+class ClientExportErrorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = ui.QApplication.instance() or ui.QApplication([])
+
+    def test_xuat_chuyen_can_handles_runtime_error_with_warning(self):
+        screen = ui.ManHinhBatDauCa(lambda *args: None, debug=False)
+        self.addCleanup(screen.deleteLater)
+        screen.combo_lop.blockSignals(True)
+        screen.combo_lop.addItem("CNTT 01", 1)
+        screen.combo_lop.blockSignals(False)
+
+        with patch.object(
+            ui.api_client,
+            "chuyen_can",
+            side_effect=RuntimeError("Phiên hết hạn, vui lòng đăng nhập lại"),
+            create=True,
+        ), patch.object(ui.QMessageBox, "warning") as warn:
+            screen.xuat_chuyen_can()
+
+        warn.assert_called_once()
+        self.assertIn("Phiên hết hạn", warn.call_args[0][2])

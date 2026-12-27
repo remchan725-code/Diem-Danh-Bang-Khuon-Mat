@@ -275,3 +275,17 @@ Nam: Thực ra web admin đã có bản build prototype từ trước trong báo
 - FaceID-Database/class_admin.sql bổ sung rpc_danh_sach_lop và rpc_quan_ly_lop. Đã kiểm tra trên cloud, anon không được gọi, authenticated không ghi trực tiếp vào lophoc và lophoc_sinhvien. Có 2 lớp, 2 lượt ghi danh trước và sau triển khai.
 - Đạt kiểm thử migration lặp, npm.cmd run test:auth (Docker QA, 2 giảng viên, kiểm tra quyền, xóa lớp bị chặn, lọc lớp phụ, chống ghi trùng, giữ lớp chính và nhật ký), npm.cmd test (1366 và 375 px), npm.cmd run build. Xem FaceID-Administration/README.md.
 - Phiên tiếp theo ưu tiên Pha 1 mục 3, tab Ca học. Chốt quy tắc tạo/dời ca trong quá khứ và trùng giờ một phần trước khi thay đổi nghiệp vụ. Giữ các việc còn mở về URL chuyển hướng email, Security Advisor và bảo vệ API FastAPI trước khi mở public. Chưa commit hoặc push trong phiên này.
+
+=== 27/12/2026 22:30 | Sửa lỗi biên Backend/Client & đồng bộ bộ nhớ AI | Nam | DONE ===
+- Mục tiêu và phạm vi đã duyệt: Sửa 2 lỗi thật ở `FaceID-Backend/main.py` và 1 lỗi bắt ngoại lệ ở `FaceID-Client/main_window.py` (không đụng mã `FaceID-Administration/` để tránh xung đột với nhánh Web Admin của Đức), bổ sung bài kiểm thử đơn vị tái hiện lỗi và đồng bộ `docs/ai_memory/`.
+- File thay đổi và quyết định kỹ thuật:
+  1. `FaceID-Backend/main.py`: Truyền tường minh `ly_do="khong_du_giong"` khi gọi `ghi_audit_log` ở nhánh `khoang_cach > NGUONG_KHOP` (đồng thời thêm lớp bảo vệ trong `ghi_audit_log` luôn gán `ly_do = ket_qua_goc` nếu `ket_qua_chuan == "tu_choi"` bị thiếu lý do) để không vi phạm ràng buộc `chk_ly_do_tu_choi` trên `NhatKyXacThuc`; xóa nhánh `except pg_errors.IntegrityError` trùng lặp trả nhầm HTTP 503 (giữ đúng `OperationalError` -> 503, `IntegrityError` -> 400).
+  2. `FaceID-Client/main_window.py`: Mở rộng `except (OSError, ValueError)` thành `except (OSError, ValueError, RuntimeError)` trong `ManHinhBatDauCa.xuat_chuyen_can()` để bắt lỗi hết phiên / 401 / 403 / 503 từ `api_client._api()` và hiển thị hộp thoại cảnh báo thay vì văng lỗi chưa xử lý.
+  3. `tests/test_attendance_edge_cases.py`: Thêm 4 ca `unittest` (đã tái hiện lỗi fail 4/4 trước khi sửa, sau sửa đạt 4/4).
+  4. `docs/ai_memory/{CURRENT_STATE,ARCHITECTURE,KNOWN_ISSUES}.md`: Đồng bộ thêm 2 commit `ddeadcf` & `18a360e` (quản lý giảng viên, lớp học, ghi danh đa lớp) và gỡ các lỗi Backend/Client vừa sửa xong.
+- Lệnh đã chạy, môi trường, kết quả và phần chưa kiểm tra:
+  - `.\.venv\Scripts\python.exe -m unittest discover -s tests -v` (Windows PowerShell, Python venv): **14 đạt, 0 lỗi, 1 bỏ qua** (`test_two_classes` cần Postgres QA local có extension `vector`). Không đụng Supabase Cloud, không đụng Docker.
+- Rủi ro còn lại & lưu ý phối hợp:
+  - 4 API hồ sơ/khuôn mặt ở `FaceID-Backend/main.py` vẫn chưa gắn xác thực server-side (chỉ chạy nội bộ, chưa mở public).
+  - Lưu ý nhỏ gửi Đức: commit `ddeadcf` có xóa `docs/Mẫu 5 - Thuyết minh đề tài NCKH SV.docx` (xác nhận lại nếu cần giữ bản Word); ô tìm kiếm ở `classroom.js` & `main.js` chưa bỏ dấu tiếng Việt như `students.js`/`teachers.js`; các file SQL mới nên thêm `NOTIFY pgrst, 'reload schema';` ở cuối nếu chạy tay.
+- Mục tiêu tiếp theo & quyết định đang chờ: Chốt quy tắc tạo/dời ca học trong quá khứ và trùng khoảng giờ một phần cho Pha 1 mục 3 (tab Ca học); kiểm tra `Redirect URLs` cho `https://faceid-admin.vercel.app/` trong Supabase Dashboard.

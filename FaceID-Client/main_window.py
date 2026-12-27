@@ -94,7 +94,7 @@ class ManHinhBatDauCa(QWidget):
                 vang = sum(s["vang"] for s in rows)
                 writer.writerow([lop_id, "", "Tổng lượt", tong, sum(s["co_mat"] for s in rows),
                                  sum(s["tre"] for s in rows), vang, round(100 * (tong - vang) / tong, 2)])
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, RuntimeError) as e:
             QMessageBox.warning(self, "Không thể xuất chuyên cần", str(e))
 
     def doi_phuong_thuc(self):
