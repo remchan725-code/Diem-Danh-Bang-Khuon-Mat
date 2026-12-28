@@ -37,3 +37,44 @@ class PadCalibrationTests(unittest.TestCase):
         face = {"embedding": [1], "pad_real": .23, "nose_offset": -.12}
         with patch.object(pad.lab, "analyze", return_value=[face]):
             self.assertEqual(pad.measure(1, "frame"), {"score": .23, "offset": -.12})
+
+    def test_summarize_trial_verdicts_and_vietnamese_error_reasons(self):
+        live_ok = pad.summarize_trial(trial("live", [.91, .95]), threshold=.5, avg_ms=22.4)
+        self.assertTrue(live_ok["ok"])
+        self.assertEqual(live_ok["tone"], "ok")
+        self.assertIn("ĐẠT", live_ok["text"])
+        self.assertIn("TB 22 ms/khung", live_ok["text"])
+
+        live_bad = pad.summarize_trial(
+            dict(session="b", device="Web Camera", model="anti-spoof-mn3", light="dim",
+                 kind="live", samples=[dict(score=.02)] + [dict(error="anh_loi")] * (pad.N - 1)),
+            threshold=.5,
+        )
+        self.assertFalse(live_bad["ok"])
+        self.assertEqual(live_bad["tone"], "fail")
+        self.assertIn("BỊ CHẶN NHẦM", live_bad["text"])
+        self.assertIn("thiếu/quá sáng", live_bad["text"])
+
+        screen_blocked = pad.summarize_trial(trial("screen", [.01, .03]), threshold=.5)
+        self.assertTrue(screen_blocked["ok"])
+        self.assertIn("CHẶN ĐƯỢC GIẢ MẠO", screen_blocked["text"])
+
+        screen_leaked = pad.summarize_trial(trial("screen", [.01, .62]), threshold=.5)
+        self.assertFalse(screen_leaked["ok"])
+        self.assertIn("BỊ LỌT QUA", screen_leaked["text"])
+
+        no_score = pad.summarize_trial(trial("print", []), threshold=.5)
+        self.assertIsNone(no_score["ok"])
+        self.assertEqual(no_score["tone"], "warn")
+        self.assertIn("CHƯA CHẤM ĐƯỢC ĐIỂM", no_score["text"])
+
+    def test_format_report_text_shows_readable_groups_and_missing_warning(self):
+        rows = [
+            trial("live", [.92, .95], session="s1"),
+            trial("screen", [.02, .04], session="s2"),
+        ]
+        text = pad.format_report_text(rows, threshold=.5)
+        self.assertIn("Người thật: Qua 1/1 lượt (chặn nhầm 0)", text)
+        self.assertIn("Ảnh màn hình: Chặn được 1/1 lượt (lọt qua 0)", text)
+        self.assertIn("Ảnh in", text)
+        self.assertIn("Video phát lại", text)

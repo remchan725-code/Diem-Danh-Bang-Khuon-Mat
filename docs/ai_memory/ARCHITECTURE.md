@@ -1,6 +1,6 @@
 # ARCHITECTURE — Bản Đồ Kỹ Thuật Hệ Thống (Cho AI Agent)
 
-> **Cập nhật lần cuối:** 2026-12-29 (01:30)
+> **Cập nhật lần cuối:** 2026-12-29 (01:42)
 >
 > **Quy tắc file này:** Mô tả chính xác kiến trúc, schema, API và lệnh chạy **hiện đang tồn tại trong code**. Luôn cập nhật in-place khi thêm/đổi bảng, endpoint hoặc file lõi; giữ **≤ 220 dòng**.
 
@@ -82,7 +82,7 @@
 ## 5. Lệnh Chạy & Kiểm Thử Chuẩn (Windows PowerShell 5.1)
 
 ```powershell
-# 1. Bộ kiểm thử Python chuẩn (74 tests) & diff check
+# 1. Bộ kiểm thử Python chuẩn (76 tests) & diff check
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 git diff --check
 

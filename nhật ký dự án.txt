@@ -462,3 +462,16 @@ Tệp đo không ghi giờ bấm nút, người tham gia, khoảng cách, màn h
 - Cần NguoiDungHeThong.vai_tro = sinh_vien, is_active = true và SinhVien.user_id trùng UUID Auth. Khi thiếu liên kết, giao diện báo liên hệ quản trị viên. Không cho tự chọn quyền.
 - Build và npm test đạt ở 375 và 1366 px. QA Auth cục bộ với Edge, GoTrue, PostgREST và PostgreSQL đạt sau khi sửa bước mô phỏng khóa tài khoản để chạy dưới danh tính quản trị viên. Đã kiểm tra không đọc được bạn cùng lớp, không xem ca lớp ngoài, không sửa điểm danh qua RPC, không còn quyền sau khi khóa. Không ghi Cloud hay triển khai Vercel.
 - Tiếp theo hoàn thiện quản trị liên kết tài khoản với hồ sơ sinh viên (Mục 6), công tắc quyền giảng viên (Mục 5). Trước triển khai cần kiểm tra RLS, view an toàn và RPC trên đích, áp dụng phần SQL Ca học khi được phép và thử lại cả ba vai trò.
+
+
+=== 29/12/2026 01:42 | Cải thiện hiển thị kết quả & báo cáo tiếng Việt dễ hiểu cho tools/pad_calibration.py | Nam | DONE ===
+- Mục tiêu và phạm vi đã duyệt: Giúp người thực hiện nhìn hiểu ngay kết quả đạt/chặn sau mỗi lượt đo PAD ngay trên GUI và trong lệnh `--report` mà không phải tự giải mã `face-lab/pad_trials.jsonl`, giữ nguyên hoàn toàn định dạng JSONL/CSV và logic `compare()`.
+- File thay đổi và quyết định kỹ thuật:
+  1. `tools/pad_calibration.py`: Thêm `summarize_trial()`, `format_report_text()`, `load_raw_trials()` và `build_report()`. Hiển thị ngay khung tóm tắt có màu trực quan (xanh/đỏ/cam) sau mỗi lượt đo trên GUI (kết luận ĐẠT / CHẶN ĐƯỢC GIẢ MẠO / BỊ CHẶN NHẦM / BỊ LỌT QUA / CHƯA CHẤM ĐƯỢC ĐIỂM tại ngưỡng `0.50`, khoảng điểm min→max, số khung lỗi kèm lý do tiếng Việt, tốc độ AI TB ms), thêm nút **"Xem bảng kết quả"** mở hộp thoại tổng hợp ngay trên GUI, và nâng cấp đầu ra `--report` thành 3 phần tiếng Việt rõ ràng tách theo từng camera kèm cảnh báo độ đầy đủ mẫu NCKH.
+  2. `tests/test_pad_calibration.py`: Thêm 2 ca kiểm thử cho `summarize_trial()` (5 trạng thái kết luận + dịch mã lỗi) và `format_report_text()`.
+  3. `docs/liveness.md`, `docs/ai_memory/{CURRENT_STATE,ARCHITECTURE}.md`.
+- Lệnh đã chạy, môi trường, kết quả và phần chưa kiểm tra:
+  - Đối chứng số học `anti-spoof-mn3` CUDA vs CPU: lệch `9.31e-9` (tương đương tuyệt đối).
+  - Chạy thực tế `.\.venv\Scripts\python.exe tools/pad_calibration.py --report` trên 4 lượt hiện có trong `face-lab/pad_trials.jsonl`: in đủ 3 phần dễ đọc và xuất `face-lab/pad_thresholds.csv`.
+  - `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"`: **74 đạt, 0 lỗi, 2 bỏ qua** (`test_two_classes`, `test_pad_one_to_many` cần Postgres QA local) trong `1.654s`. Không ghi Supabase Cloud.
+- Rủi ro còn lại & bước tiếp theo: Tiếp tục thu mẫu đối chứng đủ 4 nhóm (`live`, `screen`, `replay`, `print`) và chọn rõ điều kiện ánh sáng (`Đủ sáng`/`Thiếu sáng`/`Ngược sáng`) trước mỗi lượt.
