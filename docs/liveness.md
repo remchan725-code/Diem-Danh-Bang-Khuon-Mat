@@ -1,5 +1,22 @@
 # Thử nghiệm chống giả mạo khi điểm danh trực tuyến
 
+## Hiệu chỉnh ngưỡng bằng DroidCam
+
+Sau khi cài mô hình theo hướng dẫn bên dưới, kết nối DroidCam rồi chạy từ thư mục gốc.
+
+```powershell
+.\.venv\Scripts\python.exe tools/pad_calibration.py --camera 0
+.\.venv\Scripts\python.exe tools/pad_calibration.py --report
+```
+
+1. Chọn đúng nhãn và điều kiện ánh sáng trước mỗi lượt. Bấm bắt đầu, đưa đúng một khuôn mặt vào khung. Với ảnh hoặc video, tránh để người cầm thiết bị lọt vào hình.
+2. Giữ mẫu đến khi cửa sổ báo đã lưu. Mỗi lượt lấy 8 khung cách nhau khoảng một giây, không dừng khi điểm cao. Giữ cửa sổ mở, luân phiên người thật, ảnh màn hình, video phát lại và ảnh in nếu có. Thay đổi tư thế và khoảng cách giữa các lượt tương ứng. Kết thúc phiên trước khi đổi người.
+3. Lệnh báo cáo đọc `face-lab/pad_trials.jsonl` và xuất `face-lab/pad_thresholds.csv`. Hai tệp đều được Git bỏ qua. Công cụ lưu nhãn, số đo và mã phiên ngẫu nhiên. Không ghi hình, vector hay điểm danh. Mỗi lần mở cửa sổ tạo một phiên mới. Ghi nhận mã người tham gia riêng theo quy trình nghiên cứu để tách người giữa các tập dữ liệu.
+
+Ngưỡng áp dụng cho điểm lớp người thật. Điểm bằng hoặc trên ngưỡng được chấp nhận. Báo cáo tách từng phiên, thiết bị, mô hình, ánh sáng và loại mẫu. Với người thật, lỗi là từ chối. Với mẫu giả, lỗi là chấp nhận. `frame_errors` tính trên các khung có điểm. `trial_errors` giả định chỉ cần một khung trong lượt đạt ngưỡng, tương đương so sánh điểm lớn nhất với ngưỡng. Đây là phép đo riêng của bộ lọc thụ động, chưa xét nhận diện hoặc quay đầu. Các khung liên tiếp không độc lập.
+
+Khung không có điểm được đếm ở `excluded_frames`. Lượt không có điểm nào được đếm ở `excluded_trials` và không đi vào mẫu số. Tỷ lệ trống nghĩa là không có mẫu hợp lệ. Không gộp lượt cũ từ `liveness.jsonl` do khác cách dừng. Không dùng một phiên để vừa chọn ngưỡng vừa công bố hiệu quả. Lệnh báo cáo không đổi cấu hình backend.
+
 ## Mô hình thụ động anti-spoof-mn3
 
 AI Core chạy bản ONNX gốc bằng ONNX Runtime trên CPU. Xem [đặc tả OpenVINO và giấy phép MIT](https://docs.openvino.ai/2023.3/omz_models_model_anti_spoof_mn3.html) và [nguồn tải kèm SHA-384](https://raw.githubusercontent.com/openvinotoolkit/open_model_zoo/master/models/public/anti-spoof-mn3/model.yml). Trọng số nằm ngoài Git. Trên máy mới, chạy tại thư mục gốc của dự án trên máy AI Core.
@@ -82,4 +99,4 @@ $env:FACE_LIVENESS = 'head_turn'
 
 AI Core chiếu độ lệch mũi lên trục nối hai mắt, chia cho khoảng cách hai mắt. Các mốc thử nghiệm là khoảng cách mắt tối thiểu 20 px, nhìn thẳng khi trị tuyệt đối ≤ 0,10 và quay khi đạt 0,20 theo hướng yêu cầu. Đây là tỷ số hình học, không phải góc theo độ hay xác suất người thật.
 
-Thử thách kéo dài tối đa 20 giây, cách nhau ít nhất 0,4 giây giữa các bước được chấp nhận. Khung hình thiếu điểm mốc không được tính. Máy chủ chỉ so sánh mã băm của ảnh đã dùng trong cùng thử thách. Một chuỗi ảnh khác nhau đúng tư thế hoặc video phù hợp vẫn có thể vượt qua. Chưa đo hiệu quả mô hình thụ động với ảnh in hoặc video quay lại qua camera của nhóm. Không dùng kết quả này làm căn cứ duy nhất để kết luận gian lận.
+Thử thách kéo dài tối đa 20 giây, cách nhau ít nhất 0,4 giây giữa các bước được chấp nhận. Khung hình thiếu điểm mốc không được tính. Máy chủ chỉ so sánh mã băm của ảnh đã dùng trong cùng thử thách. Một chuỗi ảnh khác nhau đúng tư thế hoặc video phù hợp vẫn có thể vượt qua. Bộ lọc thụ động đã chặn một lượt video phát lại trên DroidCam ở ngưỡng 0,5 ngày 28/12/2026. Chưa thử ảnh in và chưa đủ dữ liệu để đánh giá hiệu quả chung. Không dùng kết quả này làm căn cứ duy nhất để kết luận gian lận.

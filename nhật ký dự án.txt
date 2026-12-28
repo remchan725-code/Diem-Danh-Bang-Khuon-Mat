@@ -346,3 +346,72 @@ Nam: Thực ra web admin đã có bản build prototype từ trước trong báo
 - Một lượt live hybrid trên DroidCam Video, ánh sáng chưa xác định. Không hoàn thành thử thách sau 20,17 giây, 10 khung gồm 1 không thấy mặt, 3 bị chặn thụ động, 6 khớp mẫu. Trung vị AI Core 318,6 ms. Chưa đủ kết luận nguyên nhân hoặc tỷ lệ lỗi. Công cụ đã bổ sung ghi thời gian, độ lệch mũi và trạng thái kiểm tra theo từng điểm cho các lượt tiếp theo. Không lưu hình camera. Không ghi cloud.
 - 55/55 kiểm thử đạt với PostgreSQL pgvector tạm, đã dừng container. Đã thử mô hình thật trong công cụ 1:1. Luồng API và hàng chờ chống giả mạo dùng dữ liệu mô phỏng trong kiểm thử.
 - Tiếp theo đo lặp live, print, screen, replay trên cùng thiết bị cho từng chế độ và phân tích theo hướng mặt. Tách tập hiệu chỉnh và đánh giá theo người. Kiểm tra toàn tuyến 1:N bằng tài khoản giảng viên QA trước khi xem xét bật mặc định. Không hạ ngưỡng dựa vào một lượt.
+
+=== 28/12/2026 | So sánh 23 ngưỡng chống giả mạo trên DroidCam ===
+- Đã dừng thu theo yêu cầu. Chỉ phân tích 3 lượt nhãn đủ sáng trong 2 phiên, gồm 2 lượt người thật và 1 lượt ảnh màn hình. Chưa xác nhận số người khác nhau. Mỗi lượt có 8 khung hợp lệ, không loại khung nào. Không gộp dữ liệu hybrid cũ. Chưa có video phát lại hoặc ảnh in.
+- Điểm lớp người thật của anti-spoof-mn3 ở 16 khung live nằm trong khoảng 0,0714–0,9987, trung vị 0,9883. 8 khung screen nằm trong khoảng 0,0008–0,0089, trung vị 0,0022. Tại ngưỡng 0,5, số khung live đạt lần lượt 8/8 và 6/8, screen đạt 0/8. Hai khung live bị chặn ở cuối lượt sau có độ lệch mũi 0,151 và -0,010, chưa đủ kết luận liên quan đến góc mặt.
+- Nếu một khung đạt là đủ qua bộ lọc thụ động, cả 2 lượt live qua và 1 lượt screen bị chặn ở mọi mốc đã thử từ 0,05 đến 0,995. Tại 0,999 cả hai lượt live đều bị từ chối. Ngưỡng 0,05 tách toàn bộ khung trong tập nhỏ này nhưng chưa có căn cứ hạ ngưỡng. Giữ PAD 0,5 và cosine 0,4. Không suy rộng tỷ lệ lỗi từ các khung liên tiếp.
+- Công cụ tools/pad_calibration.py, hướng dẫn docs/liveness.md. Dữ liệu face-lab/pad_trials.jsonl và bảng face-lab/pad_thresholds.csv được Git bỏ qua. Không lưu hình, không ghi cloud. 60/60 kiểm thử đạt với PostgreSQL tạm. Lần sau khi tiếp tục thu, đo thêm video phát lại, ảnh in và lặp các nhóm với nhiều người, thiết bị, điều kiện sáng. Đánh giá độc lập trước khi đổi cấu hình.
+
+=== 28/12/2026 | Thử video phát lại trên DroidCam ===
+- Một lượt replay được gắn nhãn đủ sáng, 8/8 khung có điểm. Điểm lớp người thật từ 0,0008 đến 0,1609, trung vị 0,0111. Ở ngưỡng PAD 0,5 cả 8 khung đều bị chặn. Khi mô phỏng lại với ngưỡng 0,05, 0,10 hoặc 0,15, khung thứ hai đủ để cả lượt vượt bộ lọc nếu chỉ cần một khung đạt. Tất cả mốc đã thử từ 0,20 trở lên chặn lượt này.
+- Đã xuất lại bảng 23 ngưỡng, 4 lượt và 32 khung hợp lệ. Tại 0,5 có 14/16 khung người thật đạt (2/2 lượt), 0/8 ảnh màn hình và 0/8 video phát lại đạt (mỗi loại 1 lượt). Điểm video cao nhất vượt điểm người thật thấp nhất 0,0714 nên không có một ngưỡng tách đúng toàn bộ khung.
+- Giữ PAD 0,5 và cosine 0,4. Chỉ đo bộ lọc thụ động, chưa thử video trên luồng kết hợp hoặc hàng chờ. Cần lặp với video khác, thay đổi màn hình và ánh sáng, thêm ảnh in và người thật ở điều kiện tương ứng. Dành nhóm người riêng cho đánh giá.
+
+=== 28/12/2026 | BÀN GIAO THỰC NGHIỆM — Cách gán nhãn và tiếp tục thu mẫu DroidCam ===
+
+1. Đọc phần này trước khi tiếp tục
+
+Mục tiêu là đo xem bộ lọc chống giả mạo thụ động (PAD) có chặn ảnh và video đưa trước camera, đồng thời vẫn cho người thật qua hay không. Đã dùng DroidCam Video và mô hình anti-spoof-mn3. Phần còn thiếu đầu tiên là ảnh in. Giữ ngưỡng PAD 0,5 và khoảng cách cosine 0,4 trong khi thu thêm dữ liệu.
+
+Người thực hiện chọn nhãn theo vật thực sự đặt trước camera, trước khi bấm đo. Một nhãn áp dụng cho cả 8 khung của lượt đó. AI chỉ tính điểm. Ví dụ, nếu một khung video có điểm cao, vẫn giữ nhãn video vì đó là trường hợp cần đo. Không đổi nhãn theo dự đoán của AI.
+
+2. Những gì đã làm, theo thứ tự ghi trong face-lab/pad_trials.jsonl
+
+Mỗi lần mở công cụ tạo một mã phiên ngẫu nhiên. Mỗi lần bấm “Bắt đầu lượt đo” và thu đủ 8 khung tạo một dòng. Sau đây là 6 ký tự đầu của mã phiên và số khung được bộ lọc cho qua ở ngưỡng 0,5. Cả 4 lượt đều mang nhãn “Đủ sáng” (normal) do người thực hiện chọn, chưa đo bằng máy đo ánh sáng.
+
+  Dòng   Phiên    Nhãn trên giao diện    Mã lưu     Qua PAD   Diễn biến
+    1    5fcf23   Người thật             live         8/8    Đo mặt trực tiếp rồi đóng cửa sổ.
+    2    50d939   Ảnh màn hình           screen       0/8    Mở lại công cụ, đưa ảnh tĩnh trên màn hình trước camera.
+    3    50d939   Người thật             live         6/8    Đổi về người thật trong cùng phiên. Hai khung cuối dưới ngưỡng.
+    4    0fbde7   Video phát lại         replay       0/8    Sau khi tạm dừng ở 3 lượt, mở phiên mới với --kind replay, phát video trước camera rồi kết thúc.
+
+Sau dòng 3 chưa có lượt video. Dòng 4 mới là lần đo video đầu tiên. Chưa có dòng nào mang nhãn “Ảnh in” (print). Trong 32 khung đều có điểm. Điểm video cao nhất là 0,1609 ở khung thứ hai. Nếu đặt ngưỡng 0,15 thì khung này sẽ lọt. Tại 0,5 cả hai lượt người thật qua và cả hai lượt giả bị chặn theo quy tắc chỉ cần một khung qua. Đây là 4 lượt thử, không phải 32 lần thử độc lập.
+
+Tệp đo không ghi giờ bấm nút, người tham gia, khoảng cách, màn hình phát hay tên video. Không suy ra số người từ mã phiên. Nhãn dựa trên lựa chọn của người đo, không có bản ghi hình để kiểm tra lại. Dùng thứ tự dòng và mã phiên để đối chiếu.
+
+3. Cách người tiếp theo thực hiện một lượt
+
+• Chuẩn bị mẫu được phép sử dụng. Kết nối điện thoại với DroidCam Client trên máy tính và kiểm tra hình xem trước. Trên máy mới, xem docs/liveness.md để cài môi trường và trọng số anti-spoof-mn3.onnx. Tại thư mục gốc dự án, chạy PowerShell cho lượt ảnh in tiếp theo.
+
+  .\.venv\Scripts\python.exe tools/pad_calibration.py --camera 0 --kind print
+
+• Chỉ số 0 là thiết bị đã dùng trên máy thử. Nếu danh sách thiết bị thay đổi, chọn đúng chỉ số DroidCam. --kind chỉ đặt nhãn ban đầu, vẫn cần kiểm tra lại trước mỗi lần bấm. Nếu bỏ tham số này, cửa sổ mặc định chọn Người thật.
+• Chọn loại mẫu và ánh sáng. Dùng “Chưa rõ ánh sáng” (unknown) khi không xác định, “Đủ sáng” (normal), “Thiếu sáng” (dim) hoặc “Ngược sáng” (backlit) theo điều kiện thực tế.
+  - live — Người thật đứng trực tiếp trước camera.
+  - screen — Ảnh tĩnh hiển thị trên màn hình khác, không phát chuyển động.
+  - replay — Video khuôn mặt đang phát trên màn hình khác. Giữ video chạy hết lượt. Nếu video dừng hoặc đổi mẫu giữa lượt, ghi nhận lượt lỗi và đo lại.
+  - print — Ảnh khuôn mặt được in ra giấy. Không dùng nhãn này cho ảnh đang hiển thị trên điện thoại.
+• Chỉ để một khuôn mặt trong khung. Khi thử vật giả, tránh để mặt người cầm ảnh hoặc màn hình lọt vào. Bấm “Bắt đầu lượt đo”. Có khoảng 3 giây chuẩn bị, sau đó công cụ lấy 8 khung cách nhau khoảng 1 giây. Nhãn bị khóa trong lúc thu.
+• Đợi dòng “Đã lưu x/8 điểm”. x là số khung có điểm hợp lệ, không phải số khung vượt ngưỡng. Ví dụ video đã lưu 8/8 điểm nhưng 0/8 khung qua PAD. Nếu thiếu điểm, kiểm tra ánh sáng, lấy nét, số mặt trong khung và ghi nguyên nhân trước khi lặp. Không bỏ lượt chỉ vì kết quả trái dự đoán.
+• Nếu chọn nhầm khi chưa thu đủ, đóng cửa sổ để hủy lượt dang dở. Nếu đã lưu, ghi mã phiên, thứ tự dòng, nhãn sai và lý do vào sổ đối chiếu riêng rồi đo lại. Giữ bản gốc. Công cụ --report hiện đọc mọi dòng, vì vậy phải loại dòng sai trên bản phân tích riêng và ghi rõ trước khi dùng kết quả.
+• Giữ cửa sổ mở để đổi nhãn giữa các lượt của cùng người. Bấm “Kết thúc phiên” khi xong hoặc đổi người. Từ lần sau ghi riêng mã người ẩn danh, mã phiên, thiết bị, khoảng cách, điều kiện sáng và mã vật thử để tách nhóm hiệu chỉnh với nhóm đánh giá. Không ghi danh tính hoặc ảnh vào nhật ký chung.
+
+4. Đọc và kiểm tra dữ liệu sau khi đo
+
+  Get-Content .\face-lab\pad_trials.jsonl -Tail 1
+  .\.venv\Scripts\python.exe tools/pad_calibration.py --report
+  Import-Csv .\face-lab\pad_thresholds.csv | Where-Object { [double]$_.threshold -eq 0.5 }
+
+• pad_trials.jsonl là dữ liệu gốc, mỗi lượt ghi nối tiếp. Kiểm tra session, device, model, light, kind và samples. Mỗi mẫu có score (điểm lớp người thật) và offset (độ lệch mũi chuẩn hóa, có thể trống), hoặc error nếu không chấm được. Không lưu hình hay vector trong tệp này.
+• pad_thresholds.csv được tạo lại khi chạy --report. Phiên bản bàn giao có 92 dòng dữ liệu, gồm 23 ngưỡng cho 4 nhóm phiên/thiết bị/mô hình/ánh sáng/loại mẫu. Nhiều lượt cùng nhóm sẽ được cộng chung. Không sửa tay CSV. Lệnh báo cáo không thay đổi ngưỡng hệ thống.
+• Điểm PAD từ ngưỡng trở lên được cho qua. frame_errors đếm số khung người thật bị chặn hoặc khung giả lọt. trial_errors dùng điểm cao nhất của mỗi lượt. Xem mẫu số frames và trials, kiểm tra cả excluded_frames và excluded_trials. Lượt không có điểm nào không được tính là chặn giả thành công.
+• Không trộn dữ liệu trên với face-lab/liveness.jsonl (lượt quay đầu hoặc kết hợp có thể kết thúc sớm) hoặc face-lab/manifest.csv (ảnh đăng ký reference và ảnh thử probe cho đối sánh danh tính). Hiệu chỉnh PAD không yêu cầu khớp danh tính, không xác nhận điểm danh và không ghi Supabase.
+• Thư mục face-lab/ được Git bỏ qua. Người nhận chỉ có mã nguồn sẽ không có dữ liệu cũ hay trọng số. Nếu cần tái lập kết quả, nhận bản dữ liệu được phép chia sẻ qua kênh nội bộ hoặc thu phiên mới. Kiểm tra có tools/pad_calibration.py, tests/test_pad_calibration.py và docs/liveness.md trước khi bàn giao mã.
+
+5. Thứ tự công việc đề xuất cho phiên sau
+
+1) Thu ảnh in và người thật đối chứng với cùng ánh sáng, góc và khoảng cách. Lặp xen kẽ live, print, screen, replay nhiều lượt với các mẫu khác nhau. Nếu chưa có ảnh in, ghi rõ thiếu nhóm này và tiếp tục các nhóm sẵn có.
+2) Chạy lại --report, đối chiếu số lượt và số lỗi từng loại với mốc trên. Chưa chọn ngưỡng mới chỉ vì tách được nhóm nhỏ này. Sau khi chọn ngưỡng trên nhóm hiệu chỉnh, giữ cố định để đo ở nhóm người độc lập.
+3) Mở rộng lựa chọn camera dùng chung cho ứng dụng và công cụ đo. Hiện ứng dụng điểm danh có đường đọc webcam qua OpenCV, còn tools/pad_calibration.py và tools/liveness_lab.py chỉ nhận DroidCam. Ưu tiên kiểm tra đúng thiết bị, chiều khung hình và giải phóng camera trên laptop, webcam USB và điện thoại. Đo lại cùng quy trình, tách kết quả theo thiết bị trước khi cân nhắc hỗ trợ camera IP.
+4) Thử chế độ hybrid và luồng điểm danh 1:N trên môi trường QA. Xác nhận mẫu giả bị chặn trước hàng chờ và người thật hoàn thành được thử thách. Ghi riêng lỗi thu hình, PAD, nhận diện và quay đầu trước khi đề xuất bật mặc định.
