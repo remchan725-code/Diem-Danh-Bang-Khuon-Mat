@@ -42,6 +42,20 @@ class QualityTests(unittest.TestCase):
                 self.assertEqual(len(parsed["vector"]), 0 if code else 512)
                 self.assertEqual(parsed.get("error_code"), code)
 
+    def test_optional_passive_score_round_trip(self):
+        image = base64.b64encode(cv2.imencode(".png", self.sharp)[1]).decode()
+        with patch.object(core, "app_ai") as model, \
+             patch.object(core.passive, "real_score", return_value=.82) as score, \
+             patch.object(ai_core_client.httpx, "post",
+                          side_effect=lambda url, json, timeout: self.client.post("/api/v1/process-frame", json=json)):
+            model.get.return_value = [self.face]
+            self.assertIsNone(ai_core_client.process_frame(image)[0]["pad_real"])
+            score.assert_not_called()
+            self.assertEqual(ai_core_client.process_frame(image, check_passive=True)[0]["pad_real"], .82)
+            score.side_effect = FileNotFoundError()
+            with self.assertLogs(level="ERROR"), self.assertRaises(RuntimeError):
+                ai_core_client.process_frame(image, check_passive=True)
+
     def test_mixed_frame(self):
         second = SimpleNamespace(**vars(self.face))
         second.bbox = np.array([112, 0, 230, 112])

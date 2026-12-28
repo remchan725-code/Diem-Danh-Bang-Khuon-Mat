@@ -17,7 +17,7 @@ import ai_core_client
 import crypto_utils
 from db import get_connection
 from teacher_auth import AdminDep, StudentDep, TeacherDep
-from liveness import HeadChallenge
+from liveness import HeadChallenge, pad_threshold, passes_pad
  
 app = FastAPI(title="He thong diem danh - Backend API")
 
@@ -47,9 +47,10 @@ FERNET_KEY = os.getenv("FERNET_KEY", crypto_utils.generate_key())
 # bằng thực nghiệm ở Giai đoạn 5 (kiểm thử) với dữ liệu khuôn mặt thật.
 NGUONG_KHOP = 0.4
 _mode = os.getenv("FACE_LIVENESS", "off")
-if _mode not in ("off", "head_turn"):
-    raise ValueError("FACE_LIVENESS must be off or head_turn")
-head_challenge = HeadChallenge() if _mode == "head_turn" else None
+if _mode not in ("off", "head_turn", "passive", "hybrid"):
+    raise ValueError("FACE_LIVENESS must be off, head_turn, passive or hybrid")
+head_challenge = HeadChallenge() if _mode in ("head_turn", "hybrid") else None
+PAD_THRESHOLD = pad_threshold() if _mode in ("passive", "hybrid") else None
 MODEL_VERSION = "insightface_buffalo_l_v1"
 
 ANH_XA_KET_QUA = {
@@ -58,6 +59,7 @@ ANH_XA_KET_QUA = {
     "khong_du_giong": "tu_choi",
     "anh_mo": "tu_choi",
     "anh_loi": "tu_choi",
+    "khong_dat_pad": "tu_choi",
     "khong_tim_thay_ung_vien": "khong_xac_dinh",
     "loi_tham_chieu_db": "khong_xac_dinh",   # lỗi hệ thống, không tính là 1 quyết định nhận diện thật
     "cho_xac_nhan": "khong_xac_dinh",
@@ -525,7 +527,14 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
         teacher.require_session(cur, payload.ca_hoc_id)
     ket_qua = []
     try:
-        faces = ai_core_client.process_frame(payload.frame_base64)
+        if PAD_THRESHOLD is None:
+            faces = ai_core_client.process_frame(payload.frame_base64)
+        else:
+            faces = ai_core_client.process_frame(payload.frame_base64, check_passive=True)
+            for face in faces:
+                if not face.get("error_code") and not passes_pad(face.get("pad_real"), PAD_THRESHOLD):
+                    face.update(error_code="khong_dat_pad",
+                                message="Chưa xác nhận được người thật. Vui lòng thử lại trực tiếp.")
     except ValueError as e:
         # AI trả về lỗi dữ liệu ảnh (base64 hỏng, format sai)
         raise HTTPException(status_code=400, detail=f"Ảnh không hợp lệ: {e}")

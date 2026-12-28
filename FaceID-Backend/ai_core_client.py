@@ -32,19 +32,21 @@ def register_face(image_bytes: bytes) -> dict:
     }
 
 
-def process_frame(base64_image: str) -> list:
+def process_frame(base64_image: str, *, check_passive=False) -> list:
     encoded_data = base64_image.split(",")[-1]
     response = httpx.post(
         f"{AI_CORE_BASE_URL}/api/v1/process-frame",
-        json={"image_base64": encoded_data},
+        json={"image_base64": encoded_data, "check_passive": check_passive},
         timeout=15.0,
     )
+    if response.status_code == 503:
+        raise RuntimeError("AI Core chưa sẵn sàng. Kiểm tra cấu hình mô hình.")
     response.raise_for_status()
     data = response.json()
     return [
         {"error_code": face["error_code"], "message": face.get("message"), "bbox": face["bbox"]}
         if face.get("error_code") in ("anh_mo", "anh_loi") else
         {"vector": face["embedding"], "confidence": face["confidence"], "bbox": face["bbox"],
-         "nose_offset": face.get("nose_offset")}
+         "nose_offset": face.get("nose_offset"), "pad_real": face.get("pad_real")}
         for face in data.get("faces", [])
     ]

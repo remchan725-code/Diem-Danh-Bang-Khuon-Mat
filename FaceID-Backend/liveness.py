@@ -1,8 +1,22 @@
 """Experimental, single-worker active head movement check for online scans."""
 import math
+import os
 import secrets
 from time import monotonic
 from threading import Lock
+
+
+def pad_threshold():
+    value = float(os.getenv("FACE_PAD_THRESHOLD", "0.5"))
+    if not 0 < value < 1:
+        raise ValueError("FACE_PAD_THRESHOLD must be between 0 and 1")
+    return value
+
+
+def passes_pad(score, threshold):
+    if type(score) not in (int, float) or not 0 <= score <= 1:
+        raise RuntimeError("AI Core không trả về điểm chống giả mạo hợp lệ.")
+    return score >= threshold
 
 
 class HeadChallenge:

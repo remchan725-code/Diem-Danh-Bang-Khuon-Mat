@@ -1,10 +1,16 @@
 import base64
+import logging
 import os
 import cv2
 import numpy as np
 from fastapi import FastAPI, File, UploadFile, HTTPException
 from pydantic import BaseModel
 from typing import List
+
+if __package__:
+    from . import passive
+else:
+    import passive
 
 # Khởi tạo ứng dụng FastAPI
 app = FastAPI(
@@ -59,6 +65,7 @@ def load_ai_model():
 # Schema định dạng dữ liệu Base64 gửi lên từ Client
 class FrameRequest(BaseModel):
     image_base64: str
+    check_passive: bool = False
 
 def format_face_object(face) -> dict:
     """Hàm bổ trợ chuẩn hóa dữ liệu Face của InsightFace sang kiểu Native Python (JSON Serializable)"""
@@ -134,6 +141,12 @@ async def process_frame(payload: FrameRequest):
                                     "error_code": error[0], "message": error[1]})
         else:
             result = format_face_object(face)
+            if payload.check_passive:
+                try:
+                    result["pad_real"] = passive.real_score(img, face.bbox)
+                except Exception as exc:
+                    logging.exception("Passive face check failed")
+                    raise HTTPException(503, "Không thể kiểm tra chống giả mạo.") from exc
             points = getattr(face, "kps", None)
             if points is not None and np.shape(points) == (5, 2) and np.isfinite(points).all():
                 # Project nose displacement onto the eye axis to compensate for roll.

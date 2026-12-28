@@ -89,6 +89,23 @@ class _FakeConn:
 
 
 class AttendanceEdgeCaseTests(unittest.TestCase):
+    def test_pad_required_before_attendance(self):
+        cursor = _FakeAttendanceCursor(match_rows=[(1, 5, "QA", .4)])
+        with patch("main.get_connection", return_value=_FakeConn(cursor)), \
+             patch("main.PAD_THRESHOLD", .5), patch("main.head_challenge", None), \
+             patch("main.ai_core_client.process_frame") as detect:
+            for score in (None, .01, .8):
+                detect.return_value = [dict(vector=[.1] * 512, bbox=[0, 0, 80, 80], pad_real=score)]
+                response = self.client.post("/api/v1/diem-danh", json={
+                    "ca_hoc_id": 1, "frame_base64": "AAAA", "loai_dot": "dau_gio"})
+                detect.assert_called_with("AAAA", check_passive=True)
+                if score is None:
+                    self.assertEqual(response.status_code, 503)
+                elif score < .5:
+                    self.assertEqual(response.json()["ket_qua"][0]["ket_qua"], "khong_dat_pad")
+                    self.assertEqual(cursor.audit_params[-1][3], "khong_dat_pad")
+                self.assertEqual(cursor.queue_inserts, int(score == .8))
+
     def test_online_challenge_before_queue(self):
         cursor = _FakeAttendanceCursor(match_rows=[(1, 5, "QA", .4)])
         face = {"vector": [.1] * 512, "bbox": [10, 20, 110, 120]}

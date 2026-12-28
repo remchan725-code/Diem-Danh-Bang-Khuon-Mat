@@ -1,4 +1,67 @@
-# Thử nghiệm quay đầu khi điểm danh trực tuyến
+# Thử nghiệm chống giả mạo khi điểm danh trực tuyến
+
+## Mô hình thụ động anti-spoof-mn3
+
+AI Core chạy bản ONNX gốc bằng ONNX Runtime trên CPU. Xem [đặc tả OpenVINO và giấy phép MIT](https://docs.openvino.ai/2023.3/omz_models_model_anti_spoof_mn3.html) và [nguồn tải kèm SHA-384](https://raw.githubusercontent.com/openvinotoolkit/open_model_zoo/master/models/public/anti-spoof-mn3/model.yml). Trọng số nằm ngoài Git. Trên máy mới, chạy tại thư mục gốc của dự án trên máy AI Core.
+
+```powershell
+New-Item -ItemType Directory -Force face-lab | Out-Null
+$model = 'face-lab/anti-spoof-mn3.onnx'
+if (!(Test-Path $model)) {
+    Invoke-WebRequest -Uri 'https://storage.openvinotoolkit.org/repositories/open_model_zoo/public/2022.1/anti-spoof-mn3/anti-spoof-mn3.onnx' -OutFile $model
+}
+.\.venv\Scripts\python.exe -c "import sys; sys.path.insert(0,'FaceID-Backend'); from ai_service.passive import session; print(session().get_providers())"
+```
+
+Có thể đặt `FACE_PAD_MODEL` thành đường dẫn tuyệt đối trên máy AI Core. Chỉ dùng đúng tệp có mã SHA-384 khớp. Khởi động lại AI Core sau khi cập nhật mã hoặc trọng số. Khi có yêu cầu kiểm tra, AI Core cắt vùng mặt đạt chất lượng, đổi sang RGB 128 × 128, chuẩn hóa theo đặc tả rồi trả điểm lớp 0 trong `pad_real`. Không áp dụng softmax lần thứ hai. Ngưỡng thử mặc định 0,5 độc lập với khoảng cách cosine 0,4. Điểm mô hình chưa được hiệu chỉnh cho camera của nhóm.
+
+| FACE_LIVENESS trên backend | Kiểm tra trước khi thêm vào hàng chờ |
+|---|---|
+| off (mặc định) | Chất lượng ảnh và nhận diện |
+| head_turn | Thêm thử thách quay đầu một người |
+| passive | Thêm kiểm tra thụ động cho từng mặt, hỗ trợ nhiều người |
+| hybrid | Mỗi bước quay đầu phải qua cả kiểm tra thụ động và nhận diện |
+
+Ví dụ cấu hình ở cửa sổ PowerShell chạy backend sau khi AI Core đã cập nhật.
+
+```powershell
+$env:FACE_LIVENESS = 'hybrid'
+$env:FACE_PAD_THRESHOLD = '0.5'
+.\.venv\Scripts\python.exe -m uvicorn main:app --app-dir FaceID-Backend --host 127.0.0.1 --port 8000 --workers 1
+```
+
+Backend yêu cầu điểm qua kết nối nội bộ tới AI Core. Điểm dưới ngưỡng trả `khong_dat_pad`, bỏ qua mặt đó khi tìm ứng viên. Thiếu mô hình hoặc thiếu điểm hợp lệ trên mặt đủ chất lượng trả HTTP 503, không tự tắt kiểm tra. Áp dụng trên API quét trực tuyến, chưa áp dụng cho đăng ký ảnh, nhập mã và luồng offline.
+
+## So sánh các chế độ trong phòng thử
+
+```powershell
+.\.venv\Scripts\python.exe tools/liveness_lab.py live --mode hybrid
+.\.venv\Scripts\python.exe tools/liveness_lab.py live --mode passive
+.\.venv\Scripts\python.exe tools/liveness_lab.py print --mode passive
+.\.venv\Scripts\python.exe tools/liveness_lab.py screen --mode passive
+.\.venv\Scripts\python.exe tools/liveness_lab.py replay --mode hybrid
+.\.venv\Scripts\python.exe tools/liveness_lab.py summary
+```
+
+Không truyền `--mode` sẽ dùng `head_turn`. Chế độ thụ động cho phép thử lại trong 20 giây và kết thúc khi một khung đạt cả hai kiểm tra. Chế độ kết hợp giữ bước hiện tại khi một khung bị chặn. Báo cáo tách nhóm theo chế độ, mô hình và ngưỡng. `pad_scores` và `observations` theo thứ tự khung đủ chất lượng, chỉ lưu số đo cục bộ. Không dùng số khung như số lượt độc lập. `pad_rejected` ở cấp lượt nghĩa là không khung đủ chất lượng nào qua kiểm tra thụ động dù đã có ít nhất một điểm.
+
+## Đo riêng bằng DroidCam trên máy
+
+Kết nối điện thoại với DroidCam Client. Tại thư mục gốc, chọn một lệnh cho mỗi lượt thử. Chỉ bật camera khi bấm nút trong cửa sổ. Dùng mẫu đã được đồng ý và có vai trò `reference` trong `face-lab/manifest.csv`. Thay P001 bằng mã tương ứng. Nếu chưa xác định ánh sáng, bỏ `--light`.
+
+```powershell
+.\.venv\Scripts\python.exe tools/liveness_lab.py live --subject P001 --light normal
+.\.venv\Scripts\python.exe tools/liveness_lab.py print --subject P001 --light normal
+.\.venv\Scripts\python.exe tools/liveness_lab.py screen --subject P001 --light normal
+.\.venv\Scripts\python.exe tools/liveness_lab.py replay --subject P001 --light normal
+.\.venv\Scripts\python.exe tools/liveness_lab.py summary
+```
+
+Nhãn do người thử chọn theo thứ tự người thật, ảnh in, ảnh tĩnh trên màn hình và video phát lại. Chọn đúng nguồn bằng `--camera` nếu DroidCam có chỉ số khác 0. Công cụ gọi AI Core và HeadChallenge ngay trong máy, so khớp 1:1, không gọi API điểm danh. Khung hình và vector chỉ xử lý trong RAM. Đóng sớm sẽ hủy lượt. Kết quả hoàn tất nằm trong `face-lab/liveness.jsonl`, không đưa lên Git.
+
+Thời gian tính từ lúc xử lý khung hình đầu tiên. Cứ khoảng 2 giây lấy một khung hình, kiểm tra hết hạn 20 giây ở lần lấy mẫu kế tiếp. `median_ai_ms` đo thời gian xử lý tại AI Core, không bao gồm truyền mạng. `summary` đếm lỗi theo lượt hoàn tất trong từng nhóm thiết bị, ánh sáng, loại thử và ngưỡng. Với người thật, lỗi là lượt không qua. Với vật giả, lỗi là lượt qua. Đọc riêng `capture_error` (thu ảnh), `mismatch` (đối sánh), `missing_pose` (thiếu mốc) và `incomplete` (chưa hoàn thành). Đây là số liệu toàn luồng 1:1, không thể quy mọi lượt bị chặn cho bộ kiểm tra chuyển động.
+
+## Bật trên backend
 
 Khởi động lại AI Core đã cập nhật để trả về `nose_offset`. Từ thư mục gốc, với môi trường backend đã cấu hình, chạy PowerShell trong cửa sổ riêng.
 
@@ -19,4 +82,4 @@ $env:FACE_LIVENESS = 'head_turn'
 
 AI Core chiếu độ lệch mũi lên trục nối hai mắt, chia cho khoảng cách hai mắt. Các mốc thử nghiệm là khoảng cách mắt tối thiểu 20 px, nhìn thẳng khi trị tuyệt đối ≤ 0,10 và quay khi đạt 0,20 theo hướng yêu cầu. Đây là tỷ số hình học, không phải góc theo độ hay xác suất người thật.
 
-Thử thách kéo dài tối đa 20 giây, cách nhau ít nhất 0,4 giây giữa các bước được chấp nhận. Khung hình thiếu điểm mốc không được tính. Máy chủ chỉ so sánh mã băm của ảnh đã dùng trong cùng thử thách. Một chuỗi ảnh khác nhau đúng tư thế hoặc video phù hợp vẫn có thể vượt qua. Chưa có mô hình phân biệt chất liệu ảnh in, màn hình hay mặt thật. Không dùng kết quả này làm căn cứ duy nhất để kết luận gian lận.
+Thử thách kéo dài tối đa 20 giây, cách nhau ít nhất 0,4 giây giữa các bước được chấp nhận. Khung hình thiếu điểm mốc không được tính. Máy chủ chỉ so sánh mã băm của ảnh đã dùng trong cùng thử thách. Một chuỗi ảnh khác nhau đúng tư thế hoặc video phù hợp vẫn có thể vượt qua. Chưa đo hiệu quả mô hình thụ động với ảnh in hoặc video quay lại qua camera của nhóm. Không dùng kết quả này làm căn cứ duy nhất để kết luận gian lận.

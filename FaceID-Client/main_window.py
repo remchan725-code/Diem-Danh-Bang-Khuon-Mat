@@ -28,7 +28,7 @@ else:
 from camera_worker import CameraWorker, lay_danh_sach_camera
 
 
-MA_LOI_ANH = {"anh_mo", "anh_loi", "khong_ro_mat", "nhieu_mat"}
+MA_LOI_ANH = {"anh_mo", "anh_loi", "khong_ro_mat", "nhieu_mat", "khong_dat_pad"}
 
 MAU_PHAN_HOI = {
     "thanh_cong": "#1b7f3a",
@@ -460,7 +460,7 @@ class ManHinhDiemDanhLive(QWidget):
             if dat_yeu_cau:
                 painter.setPen(but_xanh)
                 nhan = mat["ho_ten"]
-            elif mat.get("ket_qua") in ("kiem_tra_song", "nhieu_mat"):
+            elif mat.get("ket_qua") in ("kiem_tra_song", "nhieu_mat", "khong_dat_pad"):
                 painter.setPen(but_cam)
                 nhan = mat["message"]
             elif mat.get("ket_qua") in MA_LOI_ANH:
