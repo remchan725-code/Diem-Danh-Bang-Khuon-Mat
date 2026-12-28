@@ -6,11 +6,11 @@ Sau khi cài mô hình theo hướng dẫn bên dưới, kết nối camera (web
 
 ```powershell
 .\.venv\Scripts\python.exe tools/pad_calibration.py --list-cameras
-.\.venv\Scripts\python.exe tools/pad_calibration.py --camera 0
+.\.venv\Scripts\python.exe tools/pad_calibration.py --camera 0 --device auto
 .\.venv\Scripts\python.exe tools/pad_calibration.py --report
 ```
 
-1. Chọn đúng thiết bị camera, nhãn và điều kiện ánh sáng trên cửa sổ GUI trước mỗi lượt. Bấm bắt đầu, đưa đúng một khuôn mặt vào khung. Với ảnh hoặc video, tránh để người cầm thiết bị lọt vào hình.
+1. Chọn đúng thiết bị camera, chế độ xử lý AI (`Tự động GPU → fallback CPU` / `Chỉ GPU` / `Chỉ CPU`), nhãn và điều kiện ánh sáng trên cửa sổ GUI trước mỗi lượt. Bấm bắt đầu, đưa đúng một khuôn mặt vào khung. Với ảnh hoặc video, tránh để người cầm thiết bị lọt vào hình.
 2. Giữ mẫu đến khi cửa sổ báo đã lưu. Mỗi lượt lấy 8 khung cách nhau khoảng một giây, không dừng khi điểm cao. Giữ cửa sổ mở, luân phiên người thật, ảnh màn hình, video phát lại và ảnh in nếu có. Thay đổi tư thế và khoảng cách giữa các lượt tương ứng. Kết thúc phiên trước khi đổi người.
 3. Lệnh báo cáo đọc `face-lab/pad_trials.jsonl` và xuất `face-lab/pad_thresholds.csv`. Hai tệp đều được Git bỏ qua. Công cụ lưu nhãn, số đo và mã phiên ngẫu nhiên. Không ghi hình, vector hay điểm danh. Mỗi lần mở cửa sổ tạo một phiên mới. Ghi nhận mã người tham gia riêng theo quy trình nghiên cứu để tách người giữa các tập dữ liệu.
 
@@ -20,7 +20,7 @@ Khung không có điểm được đếm ở `excluded_frames`. Lượt không c
 
 ## Mô hình thụ động anti-spoof-mn3
 
-AI Core chạy bản ONNX gốc bằng ONNX Runtime trên CPU. Xem [đặc tả OpenVINO và giấy phép MIT](https://docs.openvino.ai/2023.3/omz_models_model_anti_spoof_mn3.html) và [nguồn tải kèm SHA-384](https://raw.githubusercontent.com/openvinotoolkit/open_model_zoo/master/models/public/anti-spoof-mn3/model.yml). Trọng số nằm ngoài Git. Trên máy mới, chạy tại thư mục gốc của dự án trên máy AI Core.
+AI Core chạy bản ONNX gốc bằng ONNX Runtime, hỗ trợ tự động ưu tiên GPU khả dụng (`CUDAExecutionProvider` cho NVIDIA, `DmlExecutionProvider` / DirectML cho AMD & Intel trên Windows, `ROCMExecutionProvider` cho AMD Linux, `CoreMLExecutionProvider` cho macOS) rồi fallback về `CPUExecutionProvider`. Có thể ép chế độ qua biến môi trường `FACE_DEVICE=auto|gpu|cuda|dml|rocm|cpu` (và ghi đè riêng PAD qua `FACE_PAD_DEVICE`). Lưu ý môi trường Python chỉ cài **một** gói ONNX Runtime trong `.venv` (`onnxruntime-gpu[cuda,cudnn]` cho NVIDIA hoặc `onnxruntime-directml` cho AMD/Intel Windows; không cài đè `onnxruntime` bản CPU lên bản GPU). Xem [đặc tả OpenVINO và giấy phép MIT](https://docs.openvino.ai/2023.3/omz_models_model_anti_spoof_mn3.html) và [nguồn tải kèm SHA-384](https://raw.githubusercontent.com/openvinotoolkit/open_model_zoo/master/models/public/anti-spoof-mn3/model.yml). Trọng số nằm ngoài Git. Trên máy mới, chạy tại thư mục gốc của dự án trên máy AI Core.
 
 ```powershell
 New-Item -ItemType Directory -Force face-lab | Out-Null

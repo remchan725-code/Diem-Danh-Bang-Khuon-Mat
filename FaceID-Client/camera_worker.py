@@ -1,5 +1,5 @@
 import time
-from threading import Event
+from threading import Event, Lock, Thread
 
 import numpy as np
 import base64
@@ -69,9 +69,15 @@ class CameraWorker(QThread):
         self.khoang_cach_giay = khoang_cach_giay    # không gọi API mỗi khung hình — quá tốn
         self.tre_khoi_dong_giay = max(0.0, float(tre_khoi_dong_giay))
         self._dang_chay = True
+        self._state_lock = Lock()
+        self._pending_event = Event()
+        self._pending_jpeg: bytes | None = None
+        self._ai_busy = False
+        self._ai_thread: Thread | None = None
 
     def dung_lai(self):
         self._dang_chay = False
+        self._pending_event.set()
 
     def run(self):
         self._lan_gui = (
@@ -79,18 +85,26 @@ class CameraWorker(QThread):
             if self.tre_khoi_dong_giay > 0
             else float("-inf")
         )
+        self._ai_thread = Thread(target=self._vong_lap_ai, name="CameraWorkerAI", daemon=True)
+        self._ai_thread.start()
         try:
-            from PyQt6.QtMultimedia import QMediaDevices
-            devices = QMediaDevices.videoInputs()
-        except (ImportError, RuntimeError):
-            devices = []
-        if 0 <= self.camera_id < len(devices):
-            device = devices[self.camera_id]
-            if "droidcam" in device.description().casefold():
-                # Chọn đúng thiết bị Qt, tránh nhầm index với DirectShow.
-                self._doc_droidcam(device)
-                return
-        self._doc_opencv()
+            try:
+                from PyQt6.QtMultimedia import QMediaDevices
+                devices = QMediaDevices.videoInputs()
+            except (ImportError, RuntimeError):
+                devices = []
+            if 0 <= self.camera_id < len(devices):
+                device = devices[self.camera_id]
+                if "droidcam" in device.description().casefold():
+                    # Chọn đúng thiết bị Qt, tránh nhầm index với DirectShow.
+                    self._doc_droidcam(device)
+                    return
+            self._doc_opencv()
+        finally:
+            self._dang_chay = False
+            self._pending_event.set()
+            self._ai_thread.join(timeout=5.0)
+            self._ai_thread = None
 
     def _doc_droidcam(self, device):
         from PyQt6.QtMultimedia import QCamera, QMediaCaptureSession, QVideoSink
@@ -158,9 +172,39 @@ class CameraWorker(QThread):
                     self.loi.emit("Mất tín hiệu webcam")
                     break
                 self._xu_ly_frame(frame)
-                self.msleep(30)
+                self.msleep(10)
         finally:
             cap.release()
+
+    def _vong_lap_ai(self):
+        while self._dang_chay:
+            if not self._pending_event.wait(timeout=0.05):
+                continue
+            with self._state_lock:
+                jpeg = self._pending_jpeg
+                self._pending_jpeg = None
+                self._pending_event.clear()
+                if jpeg is None:
+                    continue
+                self._ai_busy = True
+            try:
+                if self._dang_chay:
+                    self._gui_khung_hinh_ai(jpeg)
+            finally:
+                with self._state_lock:
+                    self._ai_busy = False
+
+    def _gui_khung_hinh_ai(self, jpeg: bytes):
+        try:
+            result = self.goi_api_diem_danh(
+                self.ca_hoc_id,
+                base64.b64encode(jpeg).decode("ascii"),
+            )
+            if self._dang_chay:
+                self.ket_qua_diem_danh.emit(result)
+        except Exception as e:
+            if self._dang_chay:
+                self.loi.emit(f"Lỗi gọi API điểm danh: {e}")
 
     def _xu_ly_frame(self, frame):
         ok, buffer = cv2.imencode(".jpg", frame)
@@ -169,13 +213,18 @@ class CameraWorker(QThread):
         jpeg = buffer.tobytes()
         self.khung_hinh_moi.emit(jpeg)
         now = time.monotonic()
-        if now - self._lan_gui >= self.khoang_cach_giay:
-            self._lan_gui = now
-            try:
-                result = self.goi_api_diem_danh(self.ca_hoc_id, base64.b64encode(jpeg).decode("ascii"))
-                self.ket_qua_diem_danh.emit(result)
-            except Exception as e:
-                self.loi.emit(f"Lỗi gọi API điểm danh: {e}")
+        if now - self._lan_gui < self.khoang_cach_giay:
+            return
+        if self._ai_thread is not None and self._ai_thread.is_alive():
+            with self._state_lock:
+                if self._ai_busy or self._pending_jpeg is not None:
+                    return
+                self._pending_jpeg = jpeg
+                self._lan_gui = now
+            self._pending_event.set()
+            return
+        self._lan_gui = now
+        self._gui_khung_hinh_ai(jpeg)
 
 
 if __name__ == "__main__":

@@ -174,6 +174,7 @@ def run_camera(args, template):
     trial = Trial(template, args.mode)
     worker = None
     active_device = ""
+    loaded_compute = getattr(args, "device", "auto")
 
     window = QWidget()
     window.setWindowTitle(f"FaceID · {args.mode} · {args.kind} · {args.light}")
@@ -185,11 +186,20 @@ def run_camera(args, template):
     for idx, ten in devices:
         camera_box.addItem(f"[{idx}] {ten}", (idx, ten))
     camera_box.setCurrentIndex(next(i for i, (idx, _) in enumerate(devices) if idx == args.camera))
-    status = QLabel("Chọn camera và chuẩn bị nhìn thẳng vào khung hình.")
+    device_box = QComboBox()
+    for key, title in core.runtime_providers.gui_device_options():
+        device_box.addItem(title, key)
+    init_dev = loaded_compute if device_box.findData(loaded_compute) >= 0 else ("gpu" if loaded_compute in ("cuda", "dml", "rocm") else "auto")
+    if device_box.findData(init_dev) >= 0:
+        device_box.setCurrentIndex(device_box.findData(init_dev))
+    compute_label = QLabel(
+        f"Thiết bị AI đang nạp: {core.runtime_providers.provider_label(core.active_provider())}"
+    )
+    status = QLabel("Chọn camera và chế độ AI, sau đó nhìn thẳng vào khung hình.")
     status.setWordWrap(True)
     status.setStyleSheet("font-size: 18px; font-weight: 600")
     button = QPushButton("Mở camera và bắt đầu")
-    for widget in (view, status, camera_box, button):
+    for widget in (view, status, compute_label, camera_box, device_box, button):
         layout.addWidget(widget)
 
     def preview(raw):
@@ -220,6 +230,7 @@ def run_camera(args, template):
             device_name = active_device
             stop()
             row = trial.report(args.kind, device_name, args.light)
+            row["compute"] = core.active_provider()
             print(json.dumps(row), flush=True)
             QTimer.singleShot(5000, app.quit)
             try:
@@ -232,11 +243,31 @@ def run_camera(args, template):
             status.setText(f"{data['prompt']} {trial.outcome} · AI {row['median_ai_ms']} ms")
 
     def begin():
-        nonlocal worker, active_device
+        nonlocal worker, active_device, loaded_compute
         cam_id, cam_name = camera_box.currentData()
+        selected_compute = device_box.currentData()
         active_device = cam_name
         camera_box.setEnabled(False)
+        device_box.setEnabled(False)
         button.setEnabled(False)
+        if selected_compute != loaded_compute:
+            status.setText(f"Đang nạp lại model AI ({device_box.currentText()})…")
+            app.processEvents()
+            try:
+                if args.mode != "head_turn":
+                    core.passive.configure_device(selected_compute)
+                    core.passive.session()
+                core.load_ai_model(selected_compute)
+                loaded_compute = selected_compute
+                compute_label.setText(
+                    f"Thiết bị AI đang nạp: {core.runtime_providers.provider_label(core.active_provider())}"
+                )
+            except Exception as exc:
+                camera_box.setEnabled(True)
+                device_box.setEnabled(True)
+                button.setEnabled(True)
+                status.setText(str(exc))
+                return
         status.setText(f"Đang mở {cam_name}…")
         worker = CameraWorker(1, trial.scan, camera_id=cam_id)
         worker.khung_hinh_moi.connect(preview)
@@ -255,6 +286,7 @@ if __name__ == "__main__":
     parser.add_argument("kind", nargs="?", choices=(*KINDS, "summary"))
     parser.add_argument("--subject", default="P001")
     parser.add_argument("--camera", type=int, default=0)
+    parser.add_argument("--device", choices=core.runtime_providers.VALID_DEVICES, default="auto")
     parser.add_argument("--mode", choices=["head_turn", "passive", "hybrid"], default="head_turn")
     parser.add_argument("--light", choices=["normal", "dim", "backlit", "unknown"], default="unknown")
     parser.add_argument("--list-cameras", action="store_true")
@@ -272,6 +304,7 @@ if __name__ == "__main__":
             print(*summary(map(json.loads, f)), sep="\n")
     else:
         if args.mode != "head_turn":
+            core.passive.configure_device(args.device)
             core.passive.session()
-        core.load_ai_model()
+        core.load_ai_model(args.device)
         run_camera(args, reference(args.subject))

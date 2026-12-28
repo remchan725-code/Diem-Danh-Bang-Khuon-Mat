@@ -8,9 +8,10 @@ from pydantic import BaseModel
 from typing import List
 
 if __package__:
-    from . import passive
+    from . import passive, runtime_providers
 else:
     import passive
+    import runtime_providers
 
 # Khởi tạo ứng dụng FastAPI
 app = FastAPI(
@@ -21,6 +22,8 @@ app = FastAPI(
 
 # Biến toàn cục chứa Model AI (Singleton pattern để tránh load lại model mỗi request)
 app_ai = None
+_loaded_device: str | None = None
+_active_provider: str = "CPUExecutionProvider"
 
 # Experimental defaults, independent of detection confidence and cosine distance.
 MIN_LIGHT = float(os.getenv("FACE_MIN_LIGHT", "40"))
@@ -49,18 +52,53 @@ def quality_error(img, bbox):
         return "anh_mo", "Ảnh mờ, vui lòng giữ yên và lấy nét lại"
     return None
 
+def _detect_loaded_providers(model) -> list[str]:
+    """Read actual active ONNX providers from a loaded InsightFace FaceAnalysis instance."""
+    for candidate in (
+        getattr(model, "det_model", None),
+        *getattr(model, "models", {}).values(),
+    ):
+        sess = getattr(candidate, "session", None)
+        if sess is not None and hasattr(sess, "get_providers"):
+            providers = list(sess.get_providers())
+            if providers:
+                return providers
+    return []
+
+
+def active_provider() -> str:
+    return _active_provider
+
+
 @app.on_event("startup")
-def load_ai_model():
+def load_ai_model(device: str | None = None) -> str:
     from insightface.app import FaceAnalysis
-    global app_ai
-    # Ưu tiên chạy GPU CUDA cho RTX 2060 Super, tự động fallback về CPU nếu thiếu driver
-    app_ai = FaceAnalysis(
+    global app_ai, _loaded_device, _active_provider
+    mode = runtime_providers.normalize_device(device)
+    if app_ai is not None and _loaded_device == mode:
+        return _active_provider
+
+    providers = runtime_providers.resolve_providers(mode)
+    has_gpu = any(p in runtime_providers.GPU_PROVIDER_ORDER for p in providers)
+    # Ưu tiên GPU khả dụng (CUDA / ROCm / DirectML), fallback về CPU ở chế độ auto
+    model = FaceAnalysis(
         name="buffalo_l",
-        providers=["CUDAExecutionProvider", "CPUExecutionProvider"]
+        providers=providers,
     )
     # Kích thước det_size=(640, 640) cân bằng hoàn hảo giữa nhận diện xa và tốc độ
-    app_ai.prepare(ctx_id=0, det_size=(640, 640))
-    print("[AI Core] InsightFace ready (ArcFace + SCRFD)")
+    model.prepare(ctx_id=0 if has_gpu else -1, det_size=(640, 640))
+    actual = _detect_loaded_providers(model) or providers
+    primary = runtime_providers.primary_provider(actual)
+    if runtime_providers.is_strict_gpu_mode(mode) and primary == "CPUExecutionProvider":
+        raise RuntimeError(
+            "InsightFace không khởi tạo được trên GPU (ONNX Runtime đã fallback về CPU). "
+            "Kiểm tra CUDA/cuDNN hoặc DirectML, hoặc chọn chế độ Tự động / CPU."
+        )
+    app_ai = model
+    _loaded_device = mode
+    _active_provider = primary
+    print(f"[AI Core] InsightFace ready (ArcFace + SCRFD) on {runtime_providers.provider_label(primary)}")
+    return primary
 
 # Schema định dạng dữ liệu Base64 gửi lên từ Client
 class FrameRequest(BaseModel):

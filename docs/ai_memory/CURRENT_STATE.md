@@ -1,6 +1,6 @@
 # CURRENT_STATE — Trạng Thái Hiện Tại Dự Án (Hot Context Cho AI Agent)
 
-> **Cập nhật lần cuối:** 2026-12-28 (21:10)
+> **Cập nhật lần cuối:** 2026-12-28 (23:59)
 >
 > **Giao thức gốc:** Đọc kèm `PROTOCOL.md` (v1.0, 26/12/2026 — thay thế `AGENTS.md`, `CLAUDE.md`, `CODEX.md`).
 >
@@ -24,7 +24,7 @@ Theo góp ý GVHD ngày 19/11/2026 (`docs/ke_hoach/sau_buoi_bao_cao_tien_do_2026
    - **Backend & Client:** Thêm `FaceID-Backend/liveness.py` (`HeadChallenge`, `pad_threshold`, `passes_pad`) hỗ trợ 4 chế độ `FACE_LIVENESS` = `off` (mặc định) / `head_turn` / `passive` / `hybrid`; PyQt hiển thị hướng dẫn quay đầu & lý do `khong_dat_pad`/`nhieu_mat`/`anh_mo`/`anh_loi`.
    - **Bộ công cụ nghiên cứu (`tools/` + `docs/{face_benchmark,liveness}.md`):** Thêm `capture_faces.py`, `face_trials.py`, `face_benchmark.py`, `liveness_lab.py` và `pad_calibration.py` (xuất 23 ngưỡng ra `face-lab/pad_thresholds.csv`, dữ liệu trong `/face-lab/` bị `.gitignore`).
    - **Kết quả đo thăm dò ban đầu (DroidCam, đủ sáng, PAD = `0.5`, 4 lượt = 32 khung):** `live` qua `2/2` lượt (`8/8` và `6/8` khung), `screen` chặn `1/1` (`0/8`), `replay` chặn `1/1` (`0/8`); **chưa có lượt `print` (ảnh in giấy)** và chưa đủ nhiều người/điều kiện để chốt ngưỡng.
-   - **Kiểm thử (28/12):** `.\.venv\Scripts\python.exe -m unittest discover -s tests -v` đạt **65/66 OK, 0 lỗi, 1 skipped** (`test_two_classes` cần PG QA local; đã mở rộng `tools/pad_calibration.py` & `tools/liveness_lab.py` chọn camera dùng chung webcam laptop/USB + DroidCam qua `FaceID-Client/camera_worker.py`).
+   - **Kiểm thử & tăng tốc GPU/Async (28/12):** Đã tách luồng AI song song với luồng vẽ webcam trong `FaceID-Client/camera_worker.py` (hết khựng preview), thêm bộ chọn thiết bị AI đa nền tảng (`ai_service/runtime_providers.py`: `auto` GPU→CPU fallback, `gpu`, `cuda`, `dml` DirectML cho AMD/Intel Windows, `rocm`, `cpu`) kèm dropdown chọn GPU/CPU và đo độ trễ ms ngay trên GUI `tools/pad_calibration.py` & `tools/liveness_lab.py`. Đã sửa `.venv` sang `onnxruntime-gpu[cuda,cudnn]` (`1.32.0` + `nvidia-cudnn-cu13`), xác minh thực tế trên **RTX 2060 SUPER**: `buffalo_l` giảm từ `525.7 ms` (CPU) xuống `16.7 ms` (CUDA) và `anti-spoof-mn3` đạt `6.7 ms` (CUDA). `.\.venv\Scripts\python.exe -m unittest discover -s tests -v` đạt **72/73 OK, 0 lỗi, 1 skipped** (`test_two_classes` cần PG QA local).
 2. **Bảo mật Backend & Desktop PyQt Client (`66be75c`, `4949dcd`, Nam):**
    - Toàn bộ **14/14 route FastAPI** đã khóa xác thực server-side (`TeacherDep`, `AdminDep`, `StudentDep`), siết `DELETE /api/v1/sinh-vien/{id}` + ghi `NhatKyQuanTri`, chặn mở lại ca đã chốt đủ 2 lượt (HTTP 409), `db.py` đọc env động + `DB_SSLMODE`.
    - `FaceID-Client/` chạy nền toàn bộ lời gọi mạng qua `ApiTaskWorker(QThread)` + chống stale response + 3 trạng thái phản hồi + đồng bộ `mock_api_client.py`.
@@ -59,4 +59,4 @@ Theo góp ý GVHD ngày 19/11/2026 (`docs/ke_hoach/sau_buoi_bao_cao_tien_do_2026
 
 - **`FaceID-Administration/` thuộc monorepo**; **không** `git add`/commit `FaceID-Administration-Old/` hay `/face-lab/` (dữ liệu thực nghiệm & trọng số `.onnx` nằm trong `/face-lab/`, đã gitignore).
 - **Cloud Supabase `vvholtqyeyvvgcjyfsqq` mặc định CHỈ ĐỌC** (`PROTOCOL.md` Mục 11); không tự `git add`/`commit`/`push`.
-- Máy dev chạy **Windows PowerShell 5.1** (dùng `;`, `npm.cmd`/`npx.cmd`, Python `.\.venv\Scripts\python.exe`). Luôn giữ `FERNET_KEY` cố định.
+- Máy dev chạy **Windows PowerShell 5.1** (dùng `;`, `npm.cmd`/`npx.cmd`, Python `.\.venv\Scripts\python.exe`). Luôn giữ `FERNET_KEY` cố định. Trong `.venv` chỉ cài **một** gói ONNX Runtime (`onnxruntime-gpu[cuda,cudnn]` cho NVIDIA hoặc `onnxruntime-directml` cho AMD/Intel Windows; tránh cài trùng `onnxruntime` CPU gây mất CUDA).

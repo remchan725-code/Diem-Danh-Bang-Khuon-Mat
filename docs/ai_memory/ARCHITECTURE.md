@@ -1,6 +1,6 @@
 # ARCHITECTURE — Bản Đồ Kỹ Thuật Hệ Thống (Cho AI Agent)
 
-> **Cập nhật lần cuối:** 2026-12-28 (21:10)
+> **Cập nhật lần cuối:** 2026-12-28 (23:59)
 >
 > **Quy tắc file này:** Mô tả chính xác kiến trúc, schema, API và lệnh chạy **hiện đang tồn tại trong code**. Luôn cập nhật in-place khi thêm/đổi bảng, endpoint hoặc file lõi; giữ **≤ 220 dòng**.
 
@@ -62,7 +62,7 @@
 
 ### `FaceID-Backend/ai_service/` (`127.0.0.1:8001`)
 - `POST /api/v1/register-face` & `POST /api/v1/process-frame` (nhận `check_passive: bool`): trả `embedding`, `bbox`, `confidence`, `nose_offset`, `pad_real`, `error_code` (`anh_mo`/`anh_loi`), `message`.
-- `passive.py`: chạy `face-lab/anti-spoof-mn3.onnx` (CPU, kiểm tra `SHA-384`), điểm lớp người thật tại `output[0, 0]`.
+- `passive.py`: chạy `face-lab/anti-spoof-mn3.onnx` (kiểm tra `SHA-384`), điểm lớp người thật tại `output[0, 0]`; dùng chung `runtime_providers.py` để ưu tiên GPU (`CUDA`/`ROCm`/`DirectML`/`CoreML`) rồi fallback CPU theo `FACE_DEVICE` / `FACE_PAD_DEVICE`.
 - **Adapter bắt buộc:** `FaceID-Backend/ai_core_client.py` chuyển đổi payload (`embedding` ↔ `vector`) giữa AI Core và `main.py`.
 
 ---
@@ -70,19 +70,19 @@
 ## 4. Bản Đồ File Lõi
 
 - **Quản trị & tài liệu:** `PROTOCOL.md`, `nhật ký dự án.txt`, `docs/{phan_quyen_giang_vien,testing_instruction,face_benchmark,liveness}.md`, `docs/kien-truc.html`, `docs/ai_memory/*`.
-- **Backend & AI:** `FaceID-Backend/{main,teacher_auth,liveness,db,crypto_utils,ai_core_client}.py`, `FaceID-Backend/ai_service/{insightface_run,passive}.py`.
-- **Client:** `FaceID-Client/{main_window,api_client,camera_worker,local_attendance_core,mock_api_client}.py`.
+- **Backend & AI:** `FaceID-Backend/{main,teacher_auth,liveness,db,crypto_utils,ai_core_client}.py`, `FaceID-Backend/ai_service/{insightface_run,passive,runtime_providers}.py`.
+- **Client:** `FaceID-Client/{main_window,api_client,camera_worker,local_attendance_core,mock_api_client}.py` (`camera_worker.py` tách luồng gọi AI/API bất đồng bộ khỏi luồng vẽ preview webcam).
 - **Database:** `FaceID-Database/{schema_postgres.sql,migration_admin_from_8.psql,migration_2026_11_25_phase1_sync.sql,admin_functions.sql,student_admin.sql,teacher_admin.sql,class_admin.sql,migration_attendance_by_code.sql,inspect_supabase_schema.sql,docker-compose.yml}`.
 - **Web Admin:** `FaceID-Administration/{index.html,main.js,data.js,classroom.js,students.js,teachers.js,style.css,smoke.js,qa-auth.js,README.md,package.json}`.
 - **Công cụ thực nghiệm (`tools/`):** `tools/{capture_faces,face_trials,face_benchmark,liveness_lab,pad_calibration}.py`.
-- **Tests (`tests/`):** `test_ai_quality`, `test_attendance_edge_cases`, `test_backend_auth_and_locks`, `test_benchmark`, `test_camera_selection`, `test_client_ui_and_mock`, `test_face_trials`, `test_gui_ma`, `test_liveness`, `test_liveness_lab`, `test_local_attendance_core`, `test_pad_calibration`, `test_passive`, `test_teacher_auth`, `admin_migration.psql`, `admin_functions.psql`.
+- **Tests (`tests/`):** `test_ai_quality`, `test_attendance_edge_cases`, `test_backend_auth_and_locks`, `test_benchmark`, `test_camera_selection`, `test_client_ui_and_mock`, `test_face_trials`, `test_gui_ma`, `test_liveness`, `test_liveness_lab`, `test_local_attendance_core`, `test_pad_calibration`, `test_passive`, `test_runtime_providers_and_async_camera`, `test_teacher_auth`, `admin_migration.psql`, `admin_functions.psql`.
 
 ---
 
 ## 5. Lệnh Chạy & Kiểm Thử Chuẩn (Windows PowerShell 5.1)
 
 ```powershell
-# 1. Bộ kiểm thử Python chuẩn (66 tests) & diff check
+# 1. Bộ kiểm thử Python chuẩn (73 tests) & diff check
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 git diff --check
 
