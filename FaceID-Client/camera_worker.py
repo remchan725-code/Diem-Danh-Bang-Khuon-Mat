@@ -8,7 +8,7 @@ from PyQt6.QtCore import QEventLoop, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QImage
  
  
-def lay_danh_sach_camera() -> list[tuple[int, str]]:
+def lay_danh_sach_camera(cho_phep_mac_dinh: bool = True) -> list[tuple[int, str]]:
     """Trả về danh sách các camera khả dụng dạng [(index, ten_thiet_bi), ...].
     Ưu tiên lấy tên thiết bị từ QMediaDevices (PyQt6). Nếu không có, fallback về OpenCV."""
     danh_sach = []
@@ -29,10 +29,24 @@ def lay_danh_sach_camera() -> list[tuple[int, str]]:
                 danh_sach.append((i, f"Camera {i}"))
                 cap.release()
 
-    if not danh_sach:
+    if not danh_sach and cho_phep_mac_dinh:
         danh_sach = [(0, "Camera 0 (Mặc định)")]
 
     return danh_sach
+
+
+def chon_camera_theo_chi_so(
+    danh_sach: list[tuple[int, str]],
+    camera_id: int,
+) -> tuple[int, str]:
+    """Xác nhận chỉ số camera nằm trong danh sách khả dụng và trả về (index, ten_thiet_bi)."""
+    if not danh_sach:
+        raise ValueError("Không tìm thấy camera nào đang kết nối.")
+    for idx, ten in danh_sach:
+        if idx == camera_id:
+            return (idx, ten)
+    hop_le = ", ".join(f"{idx} ({ten})" for idx, ten in danh_sach)
+    raise ValueError(f"Không tìm thấy camera chỉ số {camera_id}. Thiết bị khả dụng: {hop_le}")
 
 
 class CameraWorker(QThread):
@@ -40,19 +54,31 @@ class CameraWorker(QThread):
     ket_qua_diem_danh = pyqtSignal(dict)    # phát kết quả trả về từ API điểm danh
     loi = pyqtSignal(str)                   # báo lỗi (mất camera, lỗi gọi API...)
 
-    def __init__(self, ca_hoc_id: int, goi_api_diem_danh, camera_id: int = 0, khoang_cach_giay: float = 2.0):
+    def __init__(
+        self,
+        ca_hoc_id: int,
+        goi_api_diem_danh,
+        camera_id: int = 0,
+        khoang_cach_giay: float = 2.0,
+        tre_khoi_dong_giay: float = 0.0,
+    ):
         super().__init__()
         self.ca_hoc_id = ca_hoc_id
         self.goi_api_diem_danh = goi_api_diem_danh  # callback sang api_client.goi_diem_danh
         self.camera_id = camera_id                  # chỉ số (index) camera được chọn
         self.khoang_cach_giay = khoang_cach_giay    # không gọi API mỗi khung hình — quá tốn
+        self.tre_khoi_dong_giay = max(0.0, float(tre_khoi_dong_giay))
         self._dang_chay = True
 
     def dung_lai(self):
         self._dang_chay = False
 
     def run(self):
-        self._lan_gui = float("-inf")
+        self._lan_gui = (
+            time.monotonic() + self.tre_khoi_dong_giay - self.khoang_cach_giay
+            if self.tre_khoi_dong_giay > 0
+            else float("-inf")
+        )
         try:
             from PyQt6.QtMultimedia import QMediaDevices
             devices = QMediaDevices.videoInputs()

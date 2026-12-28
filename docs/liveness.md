@@ -1,15 +1,16 @@
 # Thử nghiệm chống giả mạo khi điểm danh trực tuyến
 
-## Hiệu chỉnh ngưỡng bằng DroidCam
+## Hiệu chỉnh ngưỡng bằng camera (webcam laptop, USB hoặc DroidCam)
 
-Sau khi cài mô hình theo hướng dẫn bên dưới, kết nối DroidCam rồi chạy từ thư mục gốc.
+Sau khi cài mô hình theo hướng dẫn bên dưới, kết nối camera (webcam laptop, USB hoặc DroidCam) rồi chạy từ thư mục gốc. Dùng `--list-cameras` để xem danh sách thiết bị nếu máy có nhiều camera.
 
 ```powershell
+.\.venv\Scripts\python.exe tools/pad_calibration.py --list-cameras
 .\.venv\Scripts\python.exe tools/pad_calibration.py --camera 0
 .\.venv\Scripts\python.exe tools/pad_calibration.py --report
 ```
 
-1. Chọn đúng nhãn và điều kiện ánh sáng trước mỗi lượt. Bấm bắt đầu, đưa đúng một khuôn mặt vào khung. Với ảnh hoặc video, tránh để người cầm thiết bị lọt vào hình.
+1. Chọn đúng thiết bị camera, nhãn và điều kiện ánh sáng trên cửa sổ GUI trước mỗi lượt. Bấm bắt đầu, đưa đúng một khuôn mặt vào khung. Với ảnh hoặc video, tránh để người cầm thiết bị lọt vào hình.
 2. Giữ mẫu đến khi cửa sổ báo đã lưu. Mỗi lượt lấy 8 khung cách nhau khoảng một giây, không dừng khi điểm cao. Giữ cửa sổ mở, luân phiên người thật, ảnh màn hình, video phát lại và ảnh in nếu có. Thay đổi tư thế và khoảng cách giữa các lượt tương ứng. Kết thúc phiên trước khi đổi người.
 3. Lệnh báo cáo đọc `face-lab/pad_trials.jsonl` và xuất `face-lab/pad_thresholds.csv`. Hai tệp đều được Git bỏ qua. Công cụ lưu nhãn, số đo và mã phiên ngẫu nhiên. Không ghi hình, vector hay điểm danh. Mỗi lần mở cửa sổ tạo một phiên mới. Ghi nhận mã người tham gia riêng theo quy trình nghiên cứu để tách người giữa các tập dữ liệu.
 
@@ -62,9 +63,9 @@ Backend yêu cầu điểm qua kết nối nội bộ tới AI Core. Điểm dư
 
 Không truyền `--mode` sẽ dùng `head_turn`. Chế độ thụ động cho phép thử lại trong 20 giây và kết thúc khi một khung đạt cả hai kiểm tra. Chế độ kết hợp giữ bước hiện tại khi một khung bị chặn. Báo cáo tách nhóm theo chế độ, mô hình và ngưỡng. `pad_scores` và `observations` theo thứ tự khung đủ chất lượng, chỉ lưu số đo cục bộ. Không dùng số khung như số lượt độc lập. `pad_rejected` ở cấp lượt nghĩa là không khung đủ chất lượng nào qua kiểm tra thụ động dù đã có ít nhất một điểm.
 
-## Đo riêng bằng DroidCam trên máy
+## Đo riêng bằng camera trên máy (webcam laptop, USB hoặc DroidCam)
 
-Kết nối điện thoại với DroidCam Client. Tại thư mục gốc, chọn một lệnh cho mỗi lượt thử. Chỉ bật camera khi bấm nút trong cửa sổ. Dùng mẫu đã được đồng ý và có vai trò `reference` trong `face-lab/manifest.csv`. Thay P001 bằng mã tương ứng. Nếu chưa xác định ánh sáng, bỏ `--light`.
+Kết nối camera (hoặc DroidCam Client). Tại thư mục gốc, chọn một lệnh cho mỗi lượt thử (hoặc chạy `--list-cameras` để xem chỉ số thiết bị). Chỉ bật camera khi bấm nút trong cửa sổ; có thể đổi camera bằng danh sách chọn ngay trên cửa sổ trước khi bấm bắt đầu. Dùng mẫu đã được đồng ý và có vai trò `reference` trong `face-lab/manifest.csv`. Thay P001 bằng mã tương ứng. Nếu chưa xác định ánh sáng, bỏ `--light`.
 
 ```powershell
 .\.venv\Scripts\python.exe tools/liveness_lab.py live --subject P001 --light normal

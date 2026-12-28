@@ -162,44 +162,48 @@ def summary(rows):
 def run_camera(args, template):
     from PyQt6.QtCore import Qt, QTimer
     from PyQt6.QtGui import QPixmap
-    from PyQt6.QtMultimedia import QMediaDevices
-    from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QVBoxLayout, QWidget
-    from camera_worker import CameraWorker
+    from PyQt6.QtWidgets import QApplication, QComboBox, QLabel, QPushButton, QVBoxLayout, QWidget
+    from camera_worker import CameraWorker, chon_camera_theo_chi_so, lay_danh_sach_camera
 
-    app = QApplication([])
-    devices = QMediaDevices.videoInputs()
-    if not 0 <= args.camera < len(devices) or "droidcam" not in devices[args.camera].description().lower():
-        raise SystemExit("Select a connected DroidCam Video with --camera INDEX")
-    device = devices[args.camera]
+    app = QApplication.instance() or QApplication([])
+    devices = lay_danh_sach_camera(cho_phep_mac_dinh=False)
+    try:
+        chon_camera_theo_chi_so(devices, args.camera)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     trial = Trial(template, args.mode)
+    worker = None
+    active_device = ""
 
-    class DroidWorker(CameraWorker):
-        def run(self):
-            self._lan_gui = float("-inf")
-            self._doc_droidcam(device)
-
-    worker = DroidWorker(1, trial.scan, camera_id=args.camera)
     window = QWidget()
-    window.setWindowTitle(f"DroidCam · {args.mode} · {args.kind} · {args.light}")
+    window.setWindowTitle(f"FaceID · {args.mode} · {args.kind} · {args.light}")
     layout = QVBoxLayout(window)
     view = QLabel("Không lưu ảnh hoặc video. Mỗi lượt tối đa 20 giây.")
     view.setFixedSize(640, 360)
     view.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    status = QLabel("Chuẩn bị nhìn thẳng vào camera.")
+    camera_box = QComboBox()
+    for idx, ten in devices:
+        camera_box.addItem(f"[{idx}] {ten}", (idx, ten))
+    camera_box.setCurrentIndex(next(i for i, (idx, _) in enumerate(devices) if idx == args.camera))
+    status = QLabel("Chọn camera và chuẩn bị nhìn thẳng vào khung hình.")
     status.setWordWrap(True)
     status.setStyleSheet("font-size: 18px; font-weight: 600")
-    button = QPushButton("Mở DroidCam và bắt đầu")
-    for widget in (view, status, button):
+    button = QPushButton("Mở camera và bắt đầu")
+    for widget in (view, status, camera_box, button):
         layout.addWidget(widget)
 
     def preview(raw):
-        pix = QPixmap()
-        pix.loadFromData(raw)
-        view.setPixmap(pix.scaled(view.size(), Qt.AspectRatioMode.KeepAspectRatio))
+        if worker is not None and worker._dang_chay:
+            pix = QPixmap()
+            pix.loadFromData(raw)
+            view.setPixmap(pix.scaled(view.size(), Qt.AspectRatioMode.KeepAspectRatio))
 
     def stop():
-        worker.dung_lai()
-        worker.wait()
+        nonlocal worker
+        if worker is not None:
+            worker.dung_lai()
+            worker.wait()
+            worker = None
         view.clear()
 
     def fail(message):
@@ -209,15 +213,17 @@ def run_camera(args, template):
         QTimer.singleShot(5000, app.quit)
 
     def result(data):
-        if not data or not worker._dang_chay:
+        if not data or worker is None or not worker._dang_chay:
             return
         status.setText(data["prompt"])
         if trial.outcome:
+            device_name = active_device
             stop()
-            row = trial.report(args.kind, device.description(), args.light)
+            row = trial.report(args.kind, device_name, args.light)
             print(json.dumps(row), flush=True)
             QTimer.singleShot(5000, app.quit)
             try:
+                LOG.parent.mkdir(parents=True, exist_ok=True)
                 with LOG.open("a", encoding="utf8") as f:
                     f.write(json.dumps(row) + "\n")
             except OSError as error:
@@ -225,11 +231,20 @@ def run_camera(args, template):
                 return
             status.setText(f"{data['prompt']} {trial.outcome} · AI {row['median_ai_ms']} ms")
 
-    worker.khung_hinh_moi.connect(preview)
-    worker.ket_qua_diem_danh.connect(result)
-    worker.loi.connect(fail)
-    button.clicked.connect(lambda: button.setEnabled(False))
-    button.clicked.connect(lambda: worker.start())
+    def begin():
+        nonlocal worker, active_device
+        cam_id, cam_name = camera_box.currentData()
+        active_device = cam_name
+        camera_box.setEnabled(False)
+        button.setEnabled(False)
+        status.setText(f"Đang mở {cam_name}…")
+        worker = CameraWorker(1, trial.scan, camera_id=cam_id)
+        worker.khung_hinh_moi.connect(preview)
+        worker.ket_qua_diem_danh.connect(result)
+        worker.loi.connect(fail)
+        worker.start()
+
+    button.clicked.connect(begin)
     app.aboutToQuit.connect(stop)
     window.show()
     app.exec()
@@ -237,13 +252,20 @@ def run_camera(args, template):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=(*KINDS, "summary"))
+    parser.add_argument("kind", nargs="?", choices=(*KINDS, "summary"))
     parser.add_argument("--subject", default="P001")
     parser.add_argument("--camera", type=int, default=0)
     parser.add_argument("--mode", choices=["head_turn", "passive", "hybrid"], default="head_turn")
     parser.add_argument("--light", choices=["normal", "dim", "backlit", "unknown"], default="unknown")
+    parser.add_argument("--list-cameras", action="store_true")
     args = parser.parse_args()
-    if args.kind == "summary":
+    if args.list_cameras:
+        from camera_worker import lay_danh_sach_camera
+        for idx, ten in lay_danh_sach_camera(cho_phep_mac_dinh=False):
+            print(f"[{idx}] {ten}")
+    elif not args.kind:
+        parser.error("Cần truyền loại lượt (live/print/screen/replay/summary) hoặc --list-cameras.")
+    elif args.kind == "summary":
         if not LOG.exists():
             raise SystemExit("No completed trials")
         with LOG.open(encoding="utf8") as f:

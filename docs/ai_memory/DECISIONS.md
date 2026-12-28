@@ -1,6 +1,6 @@
 # DECISIONS — Các Quyết Định Kiến Trúc Cốt Lõi (ADR)
 
-> **Cập nhật lần cuối:** 2026-12-27
+> **Cập nhật lần cuối:** 2026-12-28 (20:35)
 >
 > **Quy tắc file này:** Lưu *tại sao* nhóm chọn một thiết kế để AI Agent mới không tự ý "cải tiến ngược" phá vỡ thỏa thuận của nhóm hoặc góp ý GVHD. Chỉ giữ ADR còn hiệu lực (hoặc đánh dấu `Superseded`), giữ **≤ 180 dòng**.
 
@@ -54,6 +54,13 @@
 - **Lý do:** Nhẹ, đồng bộ 1 repo duy nhất giữa 2 thành viên, dễ kiểm soát bảo mật phiên/RLS và kiểm thử tự động thật; các tính năng nghiệp vụ còn thiếu từ prototype cũ sẽ được bổ sung dần trên nền mới theo checklist ngày 27/12 trong `nhật ký dự án.txt`.
 
 ## ADR-11: Xác Thực Giảng Viên Qua Supabase Auth + Bảng Quản Trị (Không Dùng Metadata)
-- **Ngày:** 2026-12-26 (`FaceID-Backend/teacher_auth.py`, `docs/phan_quyen_giang_vien.md`)
-- **Quyết định:** Backend xác minh Bearer token qua `SUPABASE_URL/auth/v1/user` (chỉ dùng publishable key, không service role) rồi kiểm tra trực tiếp `NguoiDungHeThong` và `PhanCongGiangVien` trong PostgreSQL với khóa `FOR SHARE OF u, p`. Không dùng `app_metadata`/`user_metadata` để cấp quyền.
-- **Lý do:** Thu hồi quyền / đổi phân công có hiệu lực ngay lập tức trên cả Web Admin (RLS) và máy điểm danh PyQt mà không phụ thuộc thời hạn JWT cũ.
+- **Ngày:** 2026-12-26 *(mở rộng 2026-12-28 cho `AdminDep` và `StudentDep` — đủ 14/14 route FastAPI)*
+- **Quyết định:** Backend xác minh Bearer token qua `SUPABASE_URL/auth/v1/user` (chỉ dùng publishable key, không service role) rồi kiểm tra trực tiếp `NguoiDungHeThong`, `PhanCongGiangVien` và `SinhVien.user_id` trong PostgreSQL với khóa `FOR SHARE`. Không dùng `app_metadata`/`user_metadata` để cấp quyền.
+- **Lý do:** Thu hồi quyền / đổi phân công có hiệu lực ngay lập tức trên cả Web Admin (RLS) và Backend mà không phụ thuộc thời hạn JWT cũ.
+
+## ADR-12: Tách Bộ Lọc Chất Lượng Ảnh, Chống Giả Mạo Thử Nghiệm (`FACE_LIVENESS`) & Kỷ Luật Hiệu Chỉnh Ngưỡng
+- **Ngày:** 2026-12-28 (`1987ab1`, `42c87f9`, `a1d512e`; `docs/face_benchmark.md`, `docs/liveness.md`)
+- **Quyết định:**
+  1. AI Core lọc độ sáng/độ nét từng khuôn mặt trước khi trả vector; tích hợp chống giả mạo trực tuyến theo 4 chế độ `FACE_LIVENESS` (`off` mặc định, `head_turn`, `passive` bằng `anti-spoof-mn3` ONNX CPU kiểm tra SHA-384, `hybrid`). Trọng số và log thực nghiệm đặt trong `/face-lab/` (gitignored), tuyệt đối không lưu hình camera hay vector vào log và không đưa lên Cloud.
+  2. Giữ nguyên `FACE_LIVENESS=off`, `FACE_PAD_THRESHOLD=0.5`, `NGUONG_KHOP=0.4` cho đến khi thu đủ mẫu có sự đồng ý của nhiều người, đủ 4 nhóm (`live`/`print`/`screen`/`replay`), tách tập hiệu chỉnh khỏi tập đánh giá theo `PROTOCOL.md` Mục 16.
+- **Lý do:** Tránh công bố hoặc hạ ngưỡng theo cỡ mẫu nhỏ vài lượt, đảm bảo giá trị khoa học cho báo cáo NCKH và không làm hỏng luồng điểm danh Pha 1.
