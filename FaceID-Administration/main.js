@@ -46,7 +46,7 @@ async function startAuth(){
  }
 }
 function login(){
- main.innerHTML=`<form class="login">${brand}<h1>Đăng nhập</h1><label>Email<input type="email" required autocomplete="username"></label><label>Mật khẩu<input type="password" required autocomplete="current-password"></label><button class="primary">Đăng nhập</button></form>`
+ main.innerHTML=`<form class="login">${brand}<h1>Đăng nhập</h1><p>Hệ thống điểm danh dành cho sinh viên, giảng viên và quản trị viên.</p><label>Email<input type="email" required autocomplete="username"></label><label>Mật khẩu<input type="password" required autocomplete="current-password"></label><button class="primary">Đăng nhập</button></form>`
  $('form').insertAdjacentHTML('beforeend','<button type="button" id="recover">Gửi liên kết đặt mật khẩu</button>')
  $('#recover').onclick=async e=>{
  const email=$('[type=email]')
@@ -75,9 +75,14 @@ async function refresh(id){
  main.innerHTML='<p>Đang tải dữ liệu…</p>'
  try{
  profile=await load(user)
- profile.sessions.sort((a,b)=>b.ngay.localeCompare(a.ngay)||a.gio_bat_dau.localeCompare(b.gio_bat_dau))
- session=profile.sessions.find(s=>s.id===id)??profile.sessions[0]
- rows=session?await records(session.id):[]
+ if(profile.blocked){
+  main.innerHTML=`<article><h1>Chưa thể truy cập</h1><p>${esc(profile.blocked)}</p><button id="logout">Đăng xuất</button></article>`
+  $('#logout').onclick=logout
+  return
+ }
+ if(!demo)profile.sessions.sort((a,b)=>b.ngay.localeCompare(a.ngay)||a.gio_bat_dau.localeCompare(b.gio_bat_dau))
+ session=profile.sessions.find(s=>s.id===id)??(profile.student?null:profile.sessions[0])
+ rows=session&&!profile.student?await records(session.id):[]
  render()
  }catch{
  main.innerHTML='<p>Không tải được dữ liệu. Kiểm tra quyền truy cập và cấu hình cơ sở dữ liệu.</p><button>Tải lại</button>'
@@ -89,31 +94,41 @@ const name=r=>r.sinhvien?.ho_ten||'Sinh viên #'+r.sinh_vien_id
 import {students} from './students'
 import {teachers} from './teachers'
 import {classroom} from './classroom'
-function render(){
- filter=query=''
- main.innerHTML=`<header>${brand}<span>${demo?'Dữ liệu mẫu':profile.admin?'Quản trị viên':'Giảng viên'}</span><b>${esc(profile.ho_ten)}</b>
- ${demo?'':'<button id="sync">Đồng bộ email</button><button id="logout">Đăng xuất</button>'}</header>
- <article><section><h1>Sổ điểm danh</h1><button id="reload">${icon('refresh-cw')} Làm mới</button></section>
+import {schedule,editSession,locked} from './sessions'
+async function logout(){
+ try{await db.auth.signOut({scope:'local'})}finally{location.reload()}
+}
+function staffBook(){
+ return `<section><h1>Sổ điểm danh</h1><button id="reload">${icon('refresh-cw')} Làm mới</button></section>
  ${session?`<section class="schedule">${icon('calendar-days')}<select aria-label="Ca học" id="sessions">${profile.sessions.map(s=>`<option value="${s.id}" ${s===session?'selected':''}>${esc(s.lophoc?.ten_lop)} · ${s.ngay.split('-').reverse().join('/')} · ${time(s.gio_bat_dau)} – ${time(s.gio_ket_thuc)} · ${esc(s.phong_hoc)}</option>`).join('')}</select>
  ${profile.move?'<button id="move">'+icon('pencil')+' Dời ca</button>':''}</section>
  <div class="stats">${Object.entries({'':'Bản ghi',...labels}).map(([k,label],i)=>`<button data-filter="${k}">${icon(['users','check','clock','minus'][i])}${label}<em>${rows.filter(r=>!k||r.trang_thai===k).length}</em></button>`).join('')}</div>
  <div class="panel"><section><h2>Danh sách điểm danh</h2><label class="search">${icon('search')}<input type="search" placeholder="Tìm tên hoặc mã sinh viên" aria-label="Tìm sinh viên"></label></section>
- <div class="scroll"><table><thead><tr><th>Sinh viên</th><th>Mã sinh viên</th><th>Đầu giờ</th><th>Cuối giờ</th><th>Trạng thái</th><th></th></tr></thead><tbody></tbody></table></div></div>`:'<p>Chưa có ca học được phân công.</p>'}</article>`
- {
- $('article').insertAdjacentHTML('beforebegin','<nav><button aria-pressed="true">Sổ điểm danh</button><button id="classroom">Lớp học</button><button id="students">Sinh viên</button></nav>')
- $('nav button').onclick=()=>refresh(session?.id)
- if(profile.admin)$('nav').insertAdjacentHTML('beforeend','<button id="teachers">Giảng viên</button>')
- for(const [id,show] of Object.entries(profile.admin?{students,teachers,classroom}:{students,classroom})){
+ <div class="scroll"><table><thead><tr><th>Sinh viên</th><th>Mã sinh viên</th><th>Đầu giờ</th><th>Cuối giờ</th><th>Trạng thái</th><th></th></tr></thead><tbody></tbody></table></div></div>`:'<p>Chưa có ca học được phân công.</p>'}`
+}
+function render(){
+ const tabs={classroom:['Lớp học',classroom],schedule:['Ca học',schedule],students:['Sinh viên',students],teachers:['Giảng viên',teachers]}
+ const visible=profile.student?['schedule']:['classroom','schedule','students']
+ if(profile.admin)visible.push('teachers')
+ filter=query=''
+ main.innerHTML=`<header>${brand}<span>${demo?'Dữ liệu mẫu':profile.admin?'Quản trị viên':profile.student?'Sinh viên':'Giảng viên'}</span><b>${esc(profile.ho_ten)}</b>
+ ${demo?'':'<button id="sync">Đồng bộ email</button><button id="logout">Đăng xuất</button>'}</header>
+ <nav><button aria-pressed="true">${profile.student?'Điểm danh của tôi':'Sổ điểm danh'}</button>
+ ${visible.map(id=>`<button id="${id}">${tabs[id][0]}</button>`).join('')}</nav>
+ <article>${profile.student?'':staffBook()}</article>`
+ $('nav button').onclick=()=>refresh(profile.student?undefined:session?.id)
+ for(const id of visible){
+  const show=tabs[id][1]
   $('#'+id).onclick=()=>{
    document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',b.id===id))
    $('article').replaceWith(document.createElement('article'))
-   show({esc,notice,dialog,admin:profile.admin})
+   show({esc,notice,dialog,student:profile.student,admin:profile.admin,move:profile.move,openBook:refresh})
   }
  }
- }
- $('#reload').onclick=()=>refresh(session?.id)
+ if(profile.student)personalBook()
+ else $('#reload').onclick=()=>refresh(session?.id)
  if(!demo){
- $('#logout').onclick=async()=>{try{await db.auth.signOut({scope:'local'})}finally{location.reload()}}
+ $('#logout').onclick=logout
  $('#sync').onclick=async()=>{
  try{
  const result=await read(db.rpc('sync_auth_user_email'))
@@ -123,24 +138,60 @@ function render(){
  }
  }
  icons()
- if(!session)return
+ if(profile.student||!session)return
  $('#sessions').onchange=e=>refresh(Number(e.target.value))
- if($('#move'))$('#move').onclick=()=>openForm(session,true)
+ if($('#move')){
+  $('#move').disabled=!!locked(session)
+  $('#move').title=locked(session)
+  $('#move').onclick=()=>editSession({esc,notice,dialog},profile.sessions,[],session,()=>refresh(session.id))
+ }
  $('input').oninput=e=>{query=e.target.value.trim().toLowerCase();table()}
  document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{filter=b.dataset.filter;table()})
  table()
+}
+function personalBook(){
+ const {student,classes,history,sessions}=profile
+ const bySession=new Map(history.map(r=>[r.ca_hoc_id,r]))
+ $('article').innerHTML=`<section><h1>Điểm danh của tôi</h1><button id="reload">Làm mới</button></section>
+ <p><b>${esc(student.ma_sv)}</b> · Khóa ${esc(student.khoa||'—')} · ${student.co_vector_khuon_mat?'Đã đăng ký':'Chưa đăng ký'} khuôn mặt</p>
+ <section class="schedule"><select id="myClass" aria-label="Lớp học phần"><option value="">Tất cả lớp (${classes.length})</option>
+ ${classes.map(c=>`<option value="${c.id}">${esc(c.ten_lop)}</option>`).join('')}</select>
+ ${session?'<button id="allSessions">Xem tất cả ca</button>':''}</section>
+ <div class="stats" id="myStats"></div>
+ <div class="panel"><div class="scroll"><table><thead><tr><th>Lớp học phần</th><th>Ngày học</th><th>Giờ học</th><th>Đầu giờ</th><th>Cuối giờ</th><th>Trạng thái</th></tr></thead><tbody></tbody></table></div></div>
+ <p>Chỉ tính những ca đã có bản ghi. Ca chưa ghi nhận không tự động tính vắng.</p>`
+ function draw(selected){
+  const group=$('#myClass').value
+  const list=sessions.filter(s=>(!selected||s.id===selected.id)&&(!group||s.lop_id===Number(group)))
+  const entries=list.map(s=>bySession.get(s.id)).filter(Boolean)
+  $('#myStats').innerHTML=Object.entries({'':'Bản ghi',...labels}).map(([key,title])=>
+   `<section class="panel">${title}<em>${entries.filter(r=>!key||r.trang_thai===key).length}</em></section>`).join('')
+  $('tbody').innerHTML=list.map(s=>{
+   const r=bySession.get(s.id)
+   const mark=value=>value?'Đã ghi nhận':'—'
+   return `<tr><td>${esc(s.lophoc?.ten_lop)}</td><td>${s.ngay.split('-').reverse().join('/')}</td>
+    <td>${time(s.gio_bat_dau)} – ${time(s.gio_ket_thuc)}</td><td>${mark(r?.dau_gio)}</td><td>${mark(r?.cuoi_gio)}</td>
+    <td>${r?`<span class="${esc(r.trang_thai)}">${labels[r.trang_thai]??'Chưa xác định'}</span>`:'Chưa ghi nhận'}</td></tr>`
+  }).join('')||'<tr><td colspan="6">Chưa có ca học.</td></tr>'
+ }
+ $('#reload').onclick=()=>refresh(session?.id)
+ if(session){
+  $('#myClass').value=session.lop_id
+  $('#allSessions').onclick=()=>refresh()
+ }
+ $('#myClass').onchange=()=>{session=null;$('#allSessions')?.remove();draw()}
+ draw(session)
 }
 function table(){
  document.querySelectorAll('[data-filter]').forEach(b=>b.setAttribute('aria-pressed',filter===b.dataset.filter))
  const mark=yes=>yes?'<span class="tick" aria-label="Đã ghi nhận">✓</span>':'—'
  $('tbody').innerHTML=rows.filter(r=>(!filter||filter===r.trang_thai)&&(name(r)+' '+(r.sinhvien?.ma_sv??'')).toLowerCase().includes(query)).map(r=>`<tr><td><b>${esc(name(r))}</b></td><td>${esc(r.sinhvien?.ma_sv||'—')}</td><td>${mark(r.dau_gio)}</td><td>${mark(r.cuoi_gio)}</td><td><span class="${r.trang_thai}">${labels[r.trang_thai]}</span></td><td>${profile.edit?`<button data-id="${r.id}" aria-label="Sửa ${esc(name(r))}">${icon('pencil')}</button>`:''}</td></tr>`).join('')||'<tr><td colspan="6">Không có bản ghi phù hợp.</td></tr>'
- document.querySelectorAll('[data-id]').forEach(b=>b.onclick=()=>openForm(rows.find(r=>r.id===Number(b.dataset.id)),false))
+ document.querySelectorAll('[data-id]').forEach(b=>b.onclick=()=>openForm(rows.find(r=>r.id===Number(b.dataset.id))))
  icons()
 }
-function openForm(row,move){
- dialog.innerHTML=`<form><h2>${move?'Dời ca học':esc(name(row))}</h2>
- ${move?`<label>Ngày<input required name="ngay" type="date" value="${row.ngay}"></label>${['gio_bat_dau','gio_ket_thuc'].map((k,i)=>`<label>${i?'Kết thúc':'Bắt đầu'}<input required name="${k}" type="time" step="any" value="${row[k]||''}"></label>`).join('')}`:
- `<label>Trạng thái<select name="trang_thai">${Object.entries(labels).map(([k,v])=>`<option value="${k}" ${row.trang_thai===k?'selected':''} ${k!=='vang'&&!(row.dau_gio&&row.cuoi_gio)?'disabled':''}>${v}</option>`).join('')}</select></label>`}
+function openForm(row){
+ dialog.innerHTML=`<form><h2>${esc(name(row))}</h2>
+ <label>Trạng thái<select name="trang_thai">${Object.entries(labels).map(([k,v])=>`<option value="${k}" ${row.trang_thai===k?'selected':''} ${k!=='vang'&&!(row.dau_gio&&row.cuoi_gio)?'disabled':''}>${v}</option>`).join('')}</select></label>
  <label>Lý do<input name="reason" required pattern=".*\\S.*"></label><small></small><section><button type="button">Hủy</button><button class="primary">Lưu thay đổi</button></section></form>`
  dialog.showModal()
  $('dialog button').onclick=()=>dialog.close()
@@ -148,7 +199,6 @@ function openForm(row,move){
  $('dialog form').onsubmit=async e=>{
  e.preventDefault()
  const {reason,...fields}=Object.fromEntries(new FormData(e.target))
- if(move&&fields.gio_bat_dau>=fields.gio_ket_thuc){$('small').textContent='Giờ kết thúc phải sau giờ bắt đầu.';return}
  const buttons=dialog.querySelectorAll('button')
  buttons.forEach(b=>b.disabled=true)
  try{
@@ -157,7 +207,7 @@ function openForm(row,move){
  notice(changed?(demo?'Đã cập nhật dữ liệu mẫu':'Đã lưu thay đổi'):'Dữ liệu không thay đổi')
  await refresh(session.id)
  }catch(error){
- $('small').textContent=({'42501':'Bạn không có quyền thao tác.','22023':'Kiểm tra dữ liệu. Chỉ dời ca chưa mở và chưa có lịch sử, chỉ sửa sau khi chốt đủ hai lượt.','23505':'Lịch bị trùng.'})[error.code]||'Chưa xác minh được kết quả. Tải lại trước khi thử lại.'
+ $('small').textContent=({'42501':'Bạn không có quyền thao tác.','22023':'Kiểm tra dữ liệu. Chỉ sửa sau khi chốt đủ hai lượt.'})[error.code]||'Chưa xác minh được kết quả. Tải lại trước khi thử lại.'
  }finally{buttons.forEach(b=>b.disabled=false)}
  }
 }

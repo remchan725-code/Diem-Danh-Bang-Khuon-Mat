@@ -37,7 +37,7 @@ Theo góp ý GVHD ngày 19/11/2026 (`docs/ke_hoach/sau_buoi_bao_cao_tien_do_2026
 | Module | Đã có trong mã nguồn | Trạng thái kiểm thử thực tế |
 | :--- | :--- | :--- |
 | **`FaceID-Database/`** | `schema_postgres.sql`, `migration_admin_from_8.psql`, `migration_2026_11_25_phase1_sync.sql`, `admin_functions.sql`, `student_admin.sql`, `teacher_admin.sql`, `class_admin.sql` | Cloud `vvholtqyeyvvgcjyfsqq` **ĐÃ CHẠY** đủ 13 bảng + 8 RPC (2 lớp, 2 ghi danh, 0 GV). `admin_migration.psql` đạt trên PG 16 QA. Chưa xuất snapshot JSON mới sau 27/12; còn cảnh báo Security Advisor. |
-| **`FaceID-Backend/`** | FastAPI (`:8000`, 14/14 route có auth) + `liveness.py` (4 chế độ `FACE_LIVENESS`) + `ai_service/{insightface_run,passive}.py` (`:8001`, lọc sáng/nét + `anti-spoof-mn3`) | Toàn bộ unit test Backend/AI/Liveness pass (`59/60` trên máy local, `60/60` với PG QA). `NhatKyXacThuc.diem_song` chưa được truyền điểm PAD từ `main.py`; chưa test 1:N online với giảng viên QA thật. |
+| **`FaceID-Backend/`** | FastAPI (`:8000`, 14/14 route có auth) + `liveness.py` (4 chế độ `FACE_LIVENESS`) + `ai_service/{insightface_run,passive}.py` (`:8001`, lọc sáng/nét + `anti-spoof-mn3`) | Ngày 29/12, 67/67 kiểm thử đạt với PG QA. Đã ghi `NhatKyXacThuc.diem_song` và kiểm thử 1:N bằng Auth và đầu ra mô hình mô phỏng. Còn thử với camera và tài khoản giảng viên QA thật. |
 | **`FaceID-Client/`** | PyQt6 (`ApiTaskWorker`/`GuiMaWorker`/DroidCam + phản hồi 3 trạng thái + hướng dẫn `kiem_tra_song`/`khong_dat_pad`, xuất CSV); `mock_api_client.py`; `local_attendance_core.py` | **17/17 unit tests Client & Mock đạt** + smoke `--mock` đạt. Chưa chạy e2e Cloud + DroidCam → AI Core → Backend. |
 | **`FaceID-Administration/`** *(trong monorepo)* | Vanilla JS + Vite 8 + Supabase JS: Login/Reset pass, Sổ điểm danh, Lớp học, Sinh viên, Giảng viên, `smoke.js`, `qa-auth.js` | Bản tĩnh live tại `https://faceid-admin.vercel.app/` (HTTP 200); build, smoke 1366/375 và `qa-auth.js` đạt. Chưa thử email khôi phục thật trên Vercel (`Redirect URLs`); máy local chưa cài `node_modules/`. |
 | **`tools/`** *(Thực nghiệm NCKH)* | `capture_faces.py`, `face_trials.py`, `face_benchmark.py`, `liveness_lab.py`, `pad_calibration.py` (`docs/{face_benchmark,liveness}.md`) | Unit tests (`test_benchmark`, `test_face_trials`, `test_liveness_lab`, `test_pad_calibration`, `test_camera_selection`) đạt. Đã mở rộng chọn camera dùng chung (webcam laptop/USB + DroidCam + `--list-cameras` + tách kết quả theo thiết bị); mới có 4 lượt thăm dò DroidCam. |
@@ -48,9 +48,10 @@ Theo góp ý GVHD ngày 19/11/2026 (`docs/ke_hoach/sau_buoi_bao_cao_tien_do_2026
 
 1. **Thực nghiệm PAD & đo đạc đa thiết bị (`tools/` + `docs/liveness.md`):**
    - Thu thêm lượt **`print` (ảnh in giấy)** và lặp xen kẽ `live`/`print`/`screen`/`replay` trên webcam laptop/USB & DroidCam (nhiều người, nhiều ánh sáng; tách tập hiệu chỉnh và tập đánh giá theo thiết bị).
-   - Ghi cột `NhatKyXacThuc.diem_song` khi bật `passive`/`hybrid` và thử toàn tuyến 1:N với tài khoản giảng viên QA.
+   - Thử toàn tuyến 1:N với camera và tài khoản giảng viên QA. Đối chiếu `diem_song` với kết quả AI Core, hàng chờ và lịch sử sau khi chốt.
 2. **Web Admin Pha 1 còn lại (checklist 27/12 trong `nhật ký dự án.txt`):**
-   - **Mục 3:** Tab **Ca học** (chốt quy tắc lịch quá khứ & trùng giờ một phần), **Mục 5** (`CauHinhQuyenGiangVien`), **Mục 6–9** (tài khoản `sinh_vien`/admin, xem `NhatKyQuanTri`, Dashboard + thống kê & xuất CSV/Excel Web, cổng `sinh_vien`).
+   - **Mục 3** đã có tab Ca học và kiểm tra lịch trên QA cục bộ. Cần áp dụng `session_admin.sql` trước khi triển khai giao diện. Tiếp theo **Mục 5** (`CauHinhQuyenGiangVien`), **Mục 6–8** (tài khoản sinh viên/admin, xem nhật ký, thống kê và xuất báo cáo).
+   - **Mục 9** đã kiểm thử cục bộ ngày 29/12. Một web chung trong FaceID-Administration, một trang đăng nhập, hiện chức năng theo vai trò. Sinh viên cần liên kết SinhVien.user_id để xem lịch và điểm danh cá nhân. Chưa triển khai thay đổi này.
    - Kiểm tra `Redirect URLs` trong Supabase Dashboard cho `https://faceid-admin.vercel.app/` và rà cảnh báo Security Advisor trước khi nạp dữ liệu sinh trắc học thật.
 
 ---

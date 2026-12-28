@@ -51,7 +51,7 @@ try{
  },['-p','127.0.0.1::9999'])
  const authUrl=endpoint(auth,9999)
  await ready(async()=> (await fetch(authUrl+'/health')).ok)
- for(const email of ['teacher@example.com','admin@example.com','second@example.com']){
+ for(const email of ['teacher@example.com','admin@example.com','second@example.com','student@example.com']){
  const response=await fetch(authUrl+'/signup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})})
  assert.equal(response.status,200)
  }
@@ -61,11 +61,11 @@ try{
  ALTER TABLE SinhVien DROP COLUMN user_id;
  \i /schema/migration_admin_from_8.psql
  INSERT INTO nguoidunghethong(user_id,email,ho_ten,vai_tro)
- SELECT id,email,email,CASE WHEN email='teacher@example.com' THEN 'giang_vien' ELSE 'dev_admin' END FROM auth.users WHERE email<>'second@example.com';
+ SELECT id,email,email,CASE WHEN email='teacher@example.com' THEN 'giang_vien' ELSE 'dev_admin' END FROM auth.users WHERE email NOT IN ('second@example.com','student@example.com');
  INSERT INTO lophoc(ten_lop) VALUES ('QA1'),('QA2');
  INSERT INTO sinhvien(ma_sv,ho_ten,lop_id) VALUES ('SV1','An',1),('SV2','Binh',2);
  INSERT INTO phanconggiangvien(giang_vien_id,lop_id) SELECT id,1 FROM auth.users WHERE email='teacher@example.com';
- INSERT INTO cahoc(lop_id,ngay,gio_bat_dau,gio_ket_thuc) SELECT id,current_date,'08:00','09:00' FROM lophoc ORDER BY id;
+ INSERT INTO cahoc(lop_id,ngay,gio_bat_dau,gio_ket_thuc) SELECT id,current_date+3,'08:00','09:00' FROM lophoc ORDER BY id;
  INSERT INTO dotdiemdanh(ca_hoc_id,loai,trang_thai,dong_luc) VALUES (1,'dau_gio','dong',now()),(1,'cuoi_gio','dong',now());
  INSERT INTO lichsudiemdanh(ca_hoc_id,sinh_vien_id,trang_thai,dau_gio,cuoi_gio) VALUES(1,1,'co_mat',true,true);
  UPDATE cauhinhquyengiangvien SET cho_phep_chinh_sua_diem_danh=true,cho_phep_doi_ca=false;`)
@@ -89,10 +89,16 @@ try{
  await page.fill('[type=email]',role+'@example.com')
  await page.fill('[type=password]',credential)
  await page.click('.primary')
- await page.waitForSelector('#sessions')
+ await page.waitForSelector(role==='student'?'#myStats':'#sessions')
  }
  await page.goto(server.resolvedUrls.local[0])
  await login('teacher')
+ await page.click('#schedule')
+ await page.waitForSelector('[data-session="1"]')
+ assert.equal(await page.locator('[data-session]').count(),1)
+ assert.equal(await page.locator('#addSession,.sessionActions [data-action=move],.sessionActions [data-action=remove]').count(),0)
+ assert.match(await page.locator('.sessionPage').innerText(),/chưa bật quyền/)
+ assert.equal(await page.locator('.round').count(),2)
  await page.click('#classroom')
  await page.waitForSelector('[data-class="1"]')
  assert.equal(await page.locator('[data-class]').count(),1)
@@ -282,7 +288,80 @@ try{
  await confirmClass()
  assert.equal(sql('SELECT count(*) FROM lophoc WHERE id=4'),'0')
  assert.equal(sql('SELECT count(*) FROM nhatkyquantri'),'17')
- console.log('Auth, RLS, RPC, students, teachers, classes, enrollment and audit OK')
+ await page.click('#schedule')
+ await page.waitForSelector('#addSession')
+ await page.click('#addSession')
+ const day=sql("SELECT (current_date+6)::text")
+ await page.selectOption('dialog [name=lop_id]','2')
+ await page.fill('dialog [name=ngay]',day)
+ await page.fill('dialog [name=gio_bat_dau]','11:00')
+ await page.fill('dialog [name=gio_ket_thuc]','12:00')
+ await page.fill('dialog [name=phong_hoc]','A301')
+ await page.selectOption('dialog [name=loai_ca]','hoc_bu')
+ await page.click('dialog .primary')
+ const added=page.locator('[data-session]').filter({hasText:'A301'})
+ await added.waitFor()
+ assert.match(await added.innerText(),/Học bù/)
+ await added.locator('[data-action=move]').click()
+ await page.fill('[name=gio_ket_thuc]','12:45')
+ await page.fill('[name=reason]','QA dời')
+ await page.click('dialog .primary')
+ await added.getByText(/12:45/).waitFor()
+ await added.locator('[data-action=remove]').click()
+ await page.fill('[name=reason]','QA xóa')
+ await page.click('dialog .primary')
+ await page.waitForSelector('dialog',{state:'hidden'})
+ await page.waitForSelector('#addSession')
+ assert.equal(sql('SELECT count(*) FROM cahoc'),'2')
+ assert.equal(sql('SELECT count(*) FROM nhatkyquantri'),'20')
+ // Race two independent requests. Neither client can rely on the preflight check.
+ const book=(lop,start,room)=>fetch(restUrl+'/rpc/rpc_quan_ly_ca_hoc',{
+  method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+access_token},
+  body:JSON.stringify({p_action:'THEM_CA_HOC',p_lop_id:lop,p_ngay:day,
+   p_gio_bat_dau:start,p_gio_ket_thuc:'15:00',p_phong_hoc:room})
+ })
+ const results=await Promise.all([book(1,'13:00','A303'),book(2,'14:00',' a303 ')])
+ assert.equal(results.filter(r=>r.ok).length,1)
+ assert.equal((await results.find(r=>!r.ok).json()).message,'room_overlap')
+ assert.equal(sql("SELECT count(*) FROM cahoc WHERE lower(phong_hoc)='a303'"),'1')
+ await page.click('#logout')
+ const student=sql("select id from auth.users where email='student@example.com'")
+ sql(`INSERT INTO nguoidunghethong(user_id,email,ho_ten,vai_tro)
+  VALUES ('${student}','student@example.com','An','sinh_vien');
+  INSERT INTO sinhvien(ma_sv,ho_ten,lop_id) VALUES ('PEER','Peer',1);
+  INSERT INTO lichsudiemdanh(ca_hoc_id,sinh_vien_id,trang_thai,dau_gio,cuoi_gio)
+  SELECT 1,id,'co_mat',true,true FROM sinhvien WHERE ma_sv='PEER'`)
+ await page.fill('[type=email]','student@example.com')
+ await page.fill('[type=password]',password)
+ await page.click('.primary')
+ await page.getByText(/chưa liên kết hồ sơ/).waitFor()
+ await page.click('#logout')
+ sql(`UPDATE sinhvien SET user_id='${student}' WHERE id=1`)
+ assert.equal(asUser(student,'SELECT ma_sv FROM v_sinh_vien_an_toan'),'SV1')
+ assert.equal(asUser(student,'SELECT sinh_vien_id FROM lichsudiemdanh'),'1')
+ assert.equal(asUser(student,'SELECT count(*) FROM cahoc WHERE lop_id=2'),'0')
+ asUser(student,`DO $$ BEGIN
+  PERFORM rpc_dieu_chinh_diem_danh(1,'vang','QA');
+  RAISE EXCEPTION 'Student changed attendance';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END $$`)
+ await page.setViewportSize({width:375,height:800})
+ await login('student')
+ assert.equal(await page.locator('header span').textContent(),'Sinh viên')
+ assert.equal(await page.locator('nav button').count(),2)
+ assert.equal(await page.locator('#myStats em').first().textContent(),'1')
+ assert.equal(await page.locator('#students,#teachers,#move,#classroom,[data-id]').count(),0)
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
+ await page.click('#schedule')
+ await page.locator('[data-session="1"]').waitFor()
+ assert.equal(await page.locator('#addSession,[data-action=move],[data-action=remove]').count(),0)
+ await page.click('[data-session="1"] [data-action=book]')
+ await page.waitForSelector('#myStats')
+ assert.equal(await page.locator('tbody tr').count(),1)
+ sql(`BEGIN; SET LOCAL "request.jwt.claims"='{"sub":"${admin}"}'; UPDATE nguoidunghethong SET is_active=false WHERE user_id='${student}'; COMMIT;`)
+ await page.click('#reload')
+ await page.getByText(/ngừng hoạt động/).waitFor()
+ assert.equal(asUser(student,'select count(*) from lichsudiemdanh'),'0')
+ console.log('Shared login, student isolation, Auth, RLS, RPC, students, teachers, classes, enrollment, schedule, concurrent booking and audit OK')
 }finally{
  try{
  await browser?.close()

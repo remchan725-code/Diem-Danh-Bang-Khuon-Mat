@@ -20,6 +20,7 @@ svg{width:17px;height:17px}
 .schedule button{margin-left:auto;white-space:nowrap}
 .primary,#move{background:#076f64;color:white;border-color:transparent}
 .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:24px}
+#myStats section{padding:16px;gap:5px}
 .stats button{justify-content:flex-start;padding:21px;border-radius:13px;color:#526578}
 .stats svg{width:33px;height:33px;padding:7px;border-radius:10px;background:#edf2fa}
 .stats button[aria-pressed=true]{border-color:#078478;box-shadow:inset 0 0 0 1px #078478}
@@ -73,6 +74,30 @@ td:last-child{grid-column:3;grid-row:1}
 nav{display:flex;margin:20px auto 0;width:min(90%,1140px);border-bottom:1px solid #cad6df}
 nav button{background:none;border:0;border-radius:0;color:#526578;padding:14px 20px}
 nav [aria-pressed=true]{box-shadow:inset 0 -3px #076f64;color:#076f64}
+nav{flex-wrap:wrap}
+nav button{white-space:nowrap}
+.sessionPage section,.sessionActions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.sessionPage section{justify-content:flex-start}
+.sessionPage h1{margin-right:auto}
+.sessionPage p,.sessionRow{color:#526578;line-height:1.55}
+.sessionPage .panel p{padding:20px;text-align:center}
+.sessionPage select{max-width:100%}
+#sessionCount{margin-left:auto}
+.sessionRow{display:grid;grid-template-columns:1.5fr 1fr 1.15fr 1.15fr 1.45fr;align-items:center;gap:12px;padding:20px 24px;border-top:1px solid #e4eaf0;overflow-wrap:anywhere}
+.sessionRow b{color:#192d43}
+.round,.sessionActions div{font-size:13px}
+.sessionActions{justify-content:flex-end;gap:6px}
+.sessionActions button{padding:8px}
+.sessionActions [data-action=remove]{color:#ae3448}
+.sessionForm [hidden],.sessionForm small:empty{display:none}
+.sessionForm{gap:13px}
+.timePair{display:grid;gap:10px;grid-template-columns:1fr 1fr}
+@media(max-width:960px){
+ .sessionRow{grid-template-columns:1fr 1fr;padding:16px}
+ .sessionActions{grid-column:1/-1;justify-content:flex-start}
+ .sessionPage .panel section{padding:14px}
+ .sessionPage .panel select{width:100%}
+}
 .directory>section{flex-wrap:wrap;margin-bottom:22px}
 .directory h1,.directory select{margin-right:auto}
 .directory p{text-align:center;padding:32px;color:#526578}

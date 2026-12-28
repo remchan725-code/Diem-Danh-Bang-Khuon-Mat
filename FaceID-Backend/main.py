@@ -461,7 +461,7 @@ def xoa_sinh_vien(sinh_vien_id: int, admin: AdminDep):
     finally:
         conn.close()
  
-def ghi_audit_log(cur, ca_hoc_id, sinh_vien_id, ket_qua_goc, khoang_cach, ly_do=None):
+def ghi_audit_log(cur, ca_hoc_id, sinh_vien_id, ket_qua_goc, khoang_cach, ly_do=None, *, diem_song=None):
     ket_qua_chuan = ANH_XA_KET_QUA[ket_qua_goc]
     if ket_qua_chuan == "tu_choi" and (ly_do is None or not str(ly_do).strip()):
         ly_do = ket_qua_goc
@@ -470,11 +470,11 @@ def ghi_audit_log(cur, ca_hoc_id, sinh_vien_id, ket_qua_goc, khoang_cach, ly_do=
         """
         INSERT INTO NhatKyXacThuc
             (ca_hoc_id, sinh_vien_id, ket_qua, ly_do_tu_choi,
-             diem_khuon_mat, model_version, request_id)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
+             diem_khuon_mat, diem_song, model_version, request_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (ca_hoc_id, sinh_vien_id, ket_qua_chuan, ly_do,
-         diem, MODEL_VERSION, str(uuid.uuid4())),
+         diem, diem_song, MODEL_VERSION, str(uuid.uuid4())),
     )
 class DiemDanhMaSVRequest(BaseModel):
     ca_hoc_id: int
@@ -613,9 +613,12 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
         # ---------- Bước 3: Xử lý từng khuôn mặt ----------
         vector_index = 0
         for face in faces:
-            if face.get("error_code"):
-                code = face["error_code"]
-                ghi_audit_log(cur, payload.ca_hoc_id, None, code, None)
+            # Only scores validated above belong to the current face's audit event.
+            code = face.get("error_code")
+            diem_song = (face.get("pad_real") if PAD_THRESHOLD is not None
+                         and code in (None, "khong_dat_pad") else None)
+            if code:
+                ghi_audit_log(cur, payload.ca_hoc_id, None, code, None, diem_song=diem_song)
                 ket_qua.append({"nhan_dien": False, "ket_qua": code, "bbox": face["bbox"],
                                 "khoang_cach": None, "message": face.get("message")})
                 continue
@@ -624,7 +627,8 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
 
             if match is None:
                 # Không tìm thấy ứng viên nào (DB rỗng hoặc lỗi)
-                ghi_audit_log(cur, payload.ca_hoc_id, None, "khong_tim_thay_ung_vien", None)
+                ghi_audit_log(cur, payload.ca_hoc_id, None, "khong_tim_thay_ung_vien", None,
+                              diem_song=diem_song)
                 ket_qua.append({
                     "nhan_dien": False,
                     "ket_qua": "khong_tim_thay_ung_vien",
@@ -644,6 +648,7 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
                     "khong_du_giong",
                     khoang_cach,
                     ly_do="khong_du_giong",
+                    diem_song=diem_song,
                 )
                 ket_qua.append({
                     "nhan_dien": False,
@@ -685,7 +690,7 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
             except pg_errors.ForeignKeyViolation:
                 cur.execute("ROLLBACK TO SAVEPOINT sp_diem_danh")
                 cur.execute("RELEASE SAVEPOINT sp_diem_danh")
-                ghi_audit_log(cur, payload.ca_hoc_id, None, "loi_tham_chieu_db", None)
+                ghi_audit_log(cur, payload.ca_hoc_id, None, "loi_tham_chieu_db", None, diem_song=diem_song)
                 # sinh_vien_id hoặc ca_hoc_id không tồn tại
                 ket_qua.append({
                     "nhan_dien": False,
@@ -696,7 +701,8 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
                 })
                 continue
             # Quét lại không đồng nghĩa với việc giảng viên đã chốt lượt.
-            ghi_audit_log(cur, payload.ca_hoc_id, sinh_vien_id, "cho_xac_nhan", khoang_cach)
+            ghi_audit_log(cur, payload.ca_hoc_id, sinh_vien_id, "cho_xac_nhan", khoang_cach,
+                          diem_song=diem_song)
             ket_qua.append({
                 "nhan_dien": True,
                 "ket_qua": "cho_giang_vien_xac_nhan" if created else "da_vao_hang_cho",

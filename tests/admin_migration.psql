@@ -21,7 +21,7 @@ DROP TABLE YeuCauDangKyKhuonMat;
 ALTER TABLE SinhVien DROP COLUMN user_id;
 INSERT INTO LopHoc(ten_lop) VALUES ('QA1'), ('QA2');
 INSERT INTO SinhVien(ma_sv, ho_ten, lop_id) VALUES ('SV1','QA1',1), ('SV2','QA2',2);
-INSERT INTO CaHoc(lop_id, ngay, gio_bat_dau) SELECT id, CURRENT_DATE, '08:00' FROM LopHoc;
+INSERT INTO CaHoc(lop_id, ngay, gio_bat_dau) SELECT id, CURRENT_DATE-2, '08:00' FROM LopHoc;
 \ir ../FaceID-Database/migration_admin_from_8.psql
 INSERT INTO auth.users(id) SELECT lpad(i::text,32,'0')::uuid FROM generate_series(1,4) i;
 INSERT INTO NguoiDungHeThong(user_id,email,ho_ten,vai_tro)
