@@ -1,0 +1,7 @@
+trial_id,split,reference_id,probe_id,reference_session,session,status,cosine_distance,latency_ms
+1,calibration,A,A,ref,probe,scored,0.36,30
+2,calibration,A,B,ref,probe,scored,0.57,41
+3,evaluation,C,C,ref,probe,scored,0.40,43
+4,evaluation,C,D,ref,probe,scored,0.35,31
+5,evaluation,C,C,ref,probe,anh_mo,,22
+6,evaluation,C,D,ref,probe,scored,0.61,40

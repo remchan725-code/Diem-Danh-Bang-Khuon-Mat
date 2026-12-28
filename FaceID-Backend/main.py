@@ -1,5 +1,6 @@
 from contextlib import closing
 import base64
+import hashlib
 import json
 import os
 import uuid
@@ -16,6 +17,7 @@ import ai_core_client
 import crypto_utils
 from db import get_connection
 from teacher_auth import AdminDep, StudentDep, TeacherDep
+from liveness import HeadChallenge
  
 app = FastAPI(title="He thong diem danh - Backend API")
 
@@ -44,12 +46,18 @@ FERNET_KEY = os.getenv("FERNET_KEY", crypto_utils.generate_key())
 # Ngưỡng 0.4 là điểm khởi đầu hợp lý cho embedding ArcFace — CẦN tinh chỉnh lại
 # bằng thực nghiệm ở Giai đoạn 5 (kiểm thử) với dữ liệu khuôn mặt thật.
 NGUONG_KHOP = 0.4
+_mode = os.getenv("FACE_LIVENESS", "off")
+if _mode not in ("off", "head_turn"):
+    raise ValueError("FACE_LIVENESS must be off or head_turn")
+head_challenge = HeadChallenge() if _mode == "head_turn" else None
 MODEL_VERSION = "insightface_buffalo_l_v1"
 
 ANH_XA_KET_QUA = {
     "thanh_cong": "chap_nhan",
     "da_diem_danh_roi": "chap_nhan",         # vẫn là nhận diện đúng, chỉ là ghi trùng
     "khong_du_giong": "tu_choi",
+    "anh_mo": "tu_choi",
+    "anh_loi": "tu_choi",
     "khong_tim_thay_ung_vien": "khong_xac_dinh",
     "loi_tham_chieu_db": "khong_xac_dinh",   # lỗi hệ thống, không tính là 1 quyết định nhận diện thật
     "cho_xac_nhan": "khong_xac_dinh",
@@ -197,6 +205,8 @@ async def tao_template_tu_anh(anh: list[UploadFile]) -> tuple[np.ndarray, bytes,
         if not first_raw:
             first_raw = raw
         result = ai_core_client.register_face(raw)
+        if result.get("error_code") in ("anh_mo", "anh_loi"):
+            raise HTTPException(400, result.get("message") or "Ảnh chưa rõ")
         if result["face_count"] != 1 or not result["vector"]:
             raise HTTPException(400, f"Ảnh {image.filename or ''} phải có đúng một khuôn mặt")
         if result["confidence"] < 0.9:
@@ -540,8 +550,14 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
             raise HTTPException(409, f"Đợt điểm danh {payload.loai_dot} chưa được giảng viên mở")
         dot_diem_danh_id = dot_row[0]
 
+        if head_challenge and len(faces) != 1:
+            return {"so_mat_thay": len(faces), "ket_qua": [
+                {"nhan_dien": False, "ket_qua": "nhieu_mat", "bbox": f["bbox"],
+                 "message": "Mỗi lần chỉ một người đứng trước camera."} for f in faces]}
+
         # Thu thập tất cả vector của các khuôn mặt
-        all_vectors = [np.array(face["vector"], dtype=np.float32) for face in faces]
+        all_vectors = [np.array(face["vector"], dtype=np.float32) for face in faces
+                       if not face.get("error_code")]
 
         # --- Batch query: tìm top-1 match cho TẤT CẢ faces trong 1 lệnh SQL ---
         # Sử dụng UNNEST + LATERAL để tránh N+1 query
@@ -586,8 +602,16 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
         match_map = {r[0]: (r[1], r[2], r[3]) for r in rows}
 
         # ---------- Bước 3: Xử lý từng khuôn mặt ----------
-        for idx, face in enumerate(faces):
-            match = match_map.get(idx + 1)  # WITH ORDINALITY bắt đầu từ 1
+        vector_index = 0
+        for face in faces:
+            if face.get("error_code"):
+                code = face["error_code"]
+                ghi_audit_log(cur, payload.ca_hoc_id, None, code, None)
+                ket_qua.append({"nhan_dien": False, "ket_qua": code, "bbox": face["bbox"],
+                                "khoang_cach": None, "message": face.get("message")})
+                continue
+            vector_index += 1  # WITH ORDINALITY only numbers accepted vectors.
+            match = match_map.get(vector_index)
 
             if match is None:
                 # Không tìm thấy ứng viên nào (DB rỗng hoặc lỗi)
@@ -619,6 +643,22 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
                     "bbox": face["bbox"],
                 })
                 continue
+
+            if head_challenge:
+                cur.execute("SELECT 1 FROM HangChoDiemDanh WHERE dot_diem_danh_id = %s AND sinh_vien_id = %s",
+                            (dot_diem_danh_id, sinh_vien_id))
+                if cur.fetchone():
+                    ket_qua.append({"nhan_dien": True, "ket_qua": "da_vao_hang_cho",
+                                    "sinh_vien_id": sinh_vien_id, "ho_ten": ho_ten,
+                                    "khoang_cach": round(float(khoang_cach), 4), "bbox": face["bbox"]})
+                    continue
+                frame = base64.b64decode(payload.frame_base64.split(",")[-1])
+                prompt = head_challenge.check((teacher.uid, dot_diem_danh_id), sinh_vien_id,
+                                              face.get("nose_offset"), hashlib.sha256(frame).digest())
+                if prompt:
+                    ket_qua.append({"nhan_dien": False, "ket_qua": "kiem_tra_song",
+                                    "bbox": face["bbox"], "message": prompt})
+                    continue
 
             # Recognition only queues a candidate; the instructor confirms the round.
             cur.execute("SAVEPOINT sp_diem_danh")

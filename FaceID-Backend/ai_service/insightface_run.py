@@ -1,10 +1,10 @@
 import base64
+import os
 import cv2
 import numpy as np
 from fastapi import FastAPI, File, UploadFile, HTTPException
 from pydantic import BaseModel
 from typing import List
-from insightface.app import FaceAnalysis
 
 # Khởi tạo ứng dụng FastAPI
 app = FastAPI(
@@ -16,8 +16,36 @@ app = FastAPI(
 # Biến toàn cục chứa Model AI (Singleton pattern để tránh load lại model mỗi request)
 app_ai = None
 
+# Experimental defaults, independent of detection confidence and cosine distance.
+MIN_LIGHT = float(os.getenv("FACE_MIN_LIGHT", "40"))
+MAX_LIGHT = float(os.getenv("FACE_MAX_LIGHT", "220"))
+MIN_SHARPNESS = float(os.getenv("FACE_MIN_SHARPNESS", "35"))
+if not (0 <= MIN_LIGHT < MAX_LIGHT <= 255 and 0 <= MIN_SHARPNESS < float("inf")):
+    raise ValueError("Invalid face quality thresholds")
+
+
+def quality_error(img, bbox):
+    """Return a public reason for rejecting this face, or None."""
+    h, w = img.shape[:2]
+    x1, y1, x2, y2 = map(int, bbox)
+    crop = img[max(0, y1):max(0, min(y2, h)), max(0, x1):max(0, min(x2, w))]
+    if min(crop.shape[:2]) < 2:
+        return "anh_loi", "Vùng khuôn mặt không hợp lệ"
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    light = gray.mean()
+    if light < MIN_LIGHT:
+        return "anh_loi", "Khuôn mặt thiếu sáng"
+    if light > MAX_LIGHT:
+        return "anh_loi", "Khuôn mặt quá sáng"
+    # Normalize resolution so the sharpness score is comparable across boxes.
+    resized = cv2.resize(gray, (112, 112), interpolation=cv2.INTER_AREA if min(gray.shape)>112 else cv2.INTER_LINEAR)
+    if cv2.Laplacian(resized, cv2.CV_64F).var() < MIN_SHARPNESS:
+        return "anh_mo", "Ảnh mờ, vui lòng giữ yên và lấy nét lại"
+    return None
+
 @app.on_event("startup")
 def load_ai_model():
+    from insightface.app import FaceAnalysis
     global app_ai
     # Ưu tiên chạy GPU CUDA cho RTX 2060 Super, tự động fallback về CPU nếu thiếu driver
     app_ai = FaceAnalysis(
@@ -26,7 +54,7 @@ def load_ai_model():
     )
     # Kích thước det_size=(640, 640) cân bằng hoàn hảo giữa nhận diện xa và tốc độ
     app_ai.prepare(ctx_id=0, det_size=(640, 640))
-    print("[AI Core] Đã tải thành công mô hình InsightFace (ArcFace + SCRFD)!")
+    print("[AI Core] InsightFace ready (ArcFace + SCRFD)")
 
 # Schema định dạng dữ liệu Base64 gửi lên từ Client
 class FrameRequest(BaseModel):
@@ -47,6 +75,8 @@ async def register_face(file: UploadFile = File(...)):
     Yêu cầu ảnh có đúng một khuôn mặt và trả về embedding của khuôn mặt đó.
     """
     contents = await file.read()
+    if not contents:
+        raise HTTPException(400, "Ảnh bị lỗi hoặc trống")
     nparr = np.frombuffer(contents, np.uint8)
     img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
@@ -64,6 +94,10 @@ async def register_face(file: UploadFile = File(...)):
             "faces": []
         }
 
+    error = quality_error(img, faces[0].bbox)
+    if error:
+        return {"success": False, "error_code": error[0], "message": error[1],
+                "face_count": 1, "faces": []}
     return {
         "success": True,
         "message": "Trích xuất vector thành công",
@@ -92,7 +126,23 @@ async def process_frame(payload: FrameRequest):
 
     # Trích xuất toàn bộ khuôn mặt trong frame
     faces = app_ai.get(img)
-    processed_faces = [format_face_object(f) for f in faces]
+    processed_faces = []
+    for face in faces:
+        error = quality_error(img, face.bbox)
+        if error:
+            processed_faces.append({"bbox": face.bbox.astype(int).tolist(),
+                                    "error_code": error[0], "message": error[1]})
+        else:
+            result = format_face_object(face)
+            points = getattr(face, "kps", None)
+            if points is not None and np.shape(points) == (5, 2) and np.isfinite(points).all():
+                # Project nose displacement onto the eye axis to compensate for roll.
+                left, right, nose = points[:3]
+                axis = right - left
+                scale = float(axis @ axis)
+                if scale >= 20 ** 2:
+                    result["nose_offset"] = float((nose - (left + right) / 2) @ axis / scale)
+            processed_faces.append(result)
 
     return {
         "success": True,
@@ -101,7 +151,6 @@ async def process_frame(payload: FrameRequest):
     }
 
 if __name__ == "__main__":
-    import os
     import uvicorn
     
     current_dir = os.path.dirname(os.path.abspath(__file__))

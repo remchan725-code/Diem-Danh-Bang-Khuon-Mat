@@ -50,7 +50,7 @@ Theo góp ý GVHD ngày 19/11/2026 (`docs/ke_hoach/sau_buoi_bao_cao_tien_do_2026
    - Đối chiếu `Redirect URLs` trong Supabase Dashboard (`https://faceid-admin.vercel.app/` + localhost) và test luồng đặt lại mật khẩu thật bằng tài khoản QA được phép.
    - Kiểm thử e2e **PyQt → FastAPI → Supabase** và **DroidCam → AI Core → Backend** (cần tài khoản `giang_vien` + phân công lớp).
 3. **Chuẩn bị AI Core Pha 2 & rà soát Cloud trước dữ liệu sinh trắc học thật:**
-   - Rà cảnh báo Security Advisor trên Cloud `vvholtqyeyvvgcjyfsqq`; bổ sung kiểm tra ảnh mờ/thiếu sáng trên `ai_service/insightface_run.py` & khung benchmark FAR/FRR (`PROTOCOL.md` Mục 16).
+   - Rà cảnh báo Security Advisor trên Cloud `vvholtqyeyvvgcjyfsqq`. Đã bổ sung lọc độ nét/ánh sáng theo từng khuôn mặt và `tools/face_benchmark.py`. Cần hiệu chỉnh trên dữ liệu được phép, kiểm tra thực tế 1:N và đo chống giả mạo riêng theo `PROTOCOL.md` Mục 16.
    - Kiểm tra lại việc xóa `docs/Mẫu 5 - Thuyết minh đề tài NCKH SV.docx` ở commit `ddeadcf`.
 
 ---

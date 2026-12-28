@@ -35,3 +35,6 @@ ehthumbs_vista.db
 Desktop.ini
 $RECYCLE.BIN/
 
+# Private local face calibration inputs and trial exports
+/face-lab/
+

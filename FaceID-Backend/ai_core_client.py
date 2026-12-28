@@ -18,6 +18,7 @@ def register_face(image_bytes: bytes) -> dict:
 
     if not data.get("faces"):
         return {
+            "error_code": data.get("error_code"), "message": data.get("message"),
             "vector": [], "confidence": 0.0, "bbox": None,
             "face_count": data.get("face_count", 0),
         }
@@ -41,6 +42,9 @@ def process_frame(base64_image: str) -> list:
     response.raise_for_status()
     data = response.json()
     return [
-        {"vector": face["embedding"], "confidence": face["confidence"], "bbox": face["bbox"]}
+        {"error_code": face["error_code"], "message": face.get("message"), "bbox": face["bbox"]}
+        if face.get("error_code") in ("anh_mo", "anh_loi") else
+        {"vector": face["embedding"], "confidence": face["confidence"], "bbox": face["bbox"],
+         "nose_offset": face.get("nose_offset")}
         for face in data.get("faces", [])
     ]

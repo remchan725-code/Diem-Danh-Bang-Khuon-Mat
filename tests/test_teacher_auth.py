@@ -116,13 +116,34 @@ class TeacherTests(unittest.TestCase):
                     if loai == "dau_gio":
                         check("POST", "/diem-danh/ma-sv", json=code)
                     frame = dict(ca_hoc_id=ca, frame_base64="qa", loai_dot=loai)
+                    if allowed and os.getenv("FACEID_QA_REAL_AI") == "1":
+                        # Only the explicitly started loopback QA service sees this synthetic image.
+                        import base64
+                        import cv2
+                        import numpy as np
+                        raw = cv2.imencode(".png", np.full((240, 320, 3), 120, np.uint8))[1]
+                        with patch.object(main.ai_core_client, "AI_CORE_BASE_URL", "http://127.0.0.1:18091"):
+                            empty = check("POST", "/diem-danh", json=dict(
+                                frame, frame_base64=base64.b64encode(raw).decode()))
+                        self.assertEqual(empty, {"so_mat_thay": 0, "ket_qua": []})
                     face = dict(vector=[1.0] * 512, bbox=[0, 0, 50, 50])
-                    with patch("main.ai_core_client.process_frame", return_value=[face, face]) as ai:
+                    blurred = dict(error_code="anh_mo", bbox=[50, 0, 100, 50])
+                    if allowed:
+                        with patch("main.ai_core_client.process_frame", return_value=[blurred]):
+                            rejected = check("POST", "/diem-danh", json=frame)
+                        self.assertEqual(rejected["ket_qua"][0]["ket_qua"], "anh_mo")
+                        self.assertFalse(rejected["ket_qua"][0]["nhan_dien"])
+                        with conn, conn.cursor() as cur:
+                            cur.execute("SELECT count(*) FROM NhatKyXacThuc WHERE ca_hoc_id=%s "
+                                        "AND ket_qua='tu_choi' AND ly_do_tu_choi='anh_mo'", (ca,))
+                            self.assertGreater(cur.fetchone()[0], 0)
+                    with patch("main.ai_core_client.process_frame", return_value=[blurred, face, face]) as ai:
                         result = check("POST", "/diem-danh", json=frame)
                         self.assertEqual(ai.call_count, int(allowed))
                     if allowed:
                         first = "da_vao_hang_cho" if loai == "dau_gio" else "cho_giang_vien_xac_nhan"
-                        self.assertEqual([r["ket_qua"] for r in result["ket_qua"]], [first, "da_vao_hang_cho"])
+                        self.assertEqual([r["ket_qua"] for r in result["ket_qua"]],
+                                         ["anh_mo", first, "da_vao_hang_cho"])
                         self.assertTrue(check("POST", "/diem-danh/ma-sv", json=code)["da_co_trong_hang_cho"])
                     queue = check("GET", base + "/hang-cho")
                     if allowed:

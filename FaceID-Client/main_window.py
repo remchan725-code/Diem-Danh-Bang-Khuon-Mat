@@ -71,6 +71,11 @@ def phan_loai_phan_hoi_quet(
             chi_tiet.append(f"{r['ho_ten']} ({trang_thai}{kc_str})")
         return ("thanh_cong", "Điểm danh thành công: " + ", ".join(chi_tiet))
 
+    for result in cac_mat:
+        if result.get("ket_qua") == "kiem_tra_song":
+            return ("trung_tinh", result["message"])
+        if result.get("ket_qua") in MA_LOI_ANH and result.get("message"):
+            return ("anh_loi", result["message"])
     if any(r.get("ket_qua") in MA_LOI_ANH for r in cac_mat):
         return ("anh_loi", "Ảnh bị lỗi, mờ hoặc chưa rõ khuôn mặt. Vui lòng đứng thẳng, đủ sáng.")
 
@@ -455,6 +460,9 @@ class ManHinhDiemDanhLive(QWidget):
             if dat_yeu_cau:
                 painter.setPen(but_xanh)
                 nhan = mat["ho_ten"]
+            elif mat.get("ket_qua") in ("kiem_tra_song", "nhieu_mat"):
+                painter.setPen(but_cam)
+                nhan = mat["message"]
             elif mat.get("ket_qua") in MA_LOI_ANH:
                 painter.setPen(but_cam)
                 nhan = "Ảnh mờ / chưa rõ"

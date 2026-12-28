@@ -24,7 +24,7 @@
    - `startAuth()` (`main.js`) mới đọc `#hash` (Implicit), chưa xử lý `?code=` (PKCE).
    - `migration_admin_from_8.psql`, `student_admin.sql`, `teacher_admin.sql`, `class_admin.sql` chưa có `NOTIFY pgrst, 'reload schema';` ở cuối file.
 6. **[Kiểm thử — Chưa chạy e2e Cloud & AI Core thật]** Chưa thử đăng nhập thật Cloud + luồng `DroidCam → AI Core → Backend` (cần tạo tài khoản `giang_vien` + phân công lớp vì `teacher_auth.py` trả 403 cho `dev_admin`). Chưa xuất snapshot JSON mới của Cloud sau khi deploy các migration ngày 27/12 (`schema_supabase_20261226.json` là bản 8 bảng cũ).
-7. **[AI Core — Độ chính xác, chất lượng ảnh & Liveness (Pha 2)]** Ngưỡng `NGUONG_KHOP = 0.4` chưa hiệu chỉnh bằng thực nghiệm; AI Core chưa tự chấm độ mờ/ánh sáng để trả mã `anh_mo`/`anh_loi` (Client đã sẵn hiển thị đủ 3 trạng thái phản hồi); chưa tích hợp Liveness Detection (`diem_song` trống); cần chốt lâu dài field `embedding` vs `vector` (đang cô lập ở `ai_core_client.py`).
+7. **[AI Core — Độ chính xác, chất lượng ảnh & Liveness (Pha 2)]** Bộ lọc độ sáng và độ nét đã trả `anh_mo`/`anh_loi`. Các ngưỡng thử nghiệm và `NGUONG_KHOP = 0.4` chưa hiệu chỉnh trên tập thật. Xem `docs/face_benchmark.md` để đo FAR/FRR 1:1. Chưa tích hợp Liveness Detection (`diem_song` trống). Cần chốt lâu dài field `embedding` và `vector` (đang cô lập ở `ai_core_client.py`).
 
 ---
 

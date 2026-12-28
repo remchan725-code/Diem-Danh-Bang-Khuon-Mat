@@ -48,6 +48,8 @@ class _FakeAttendanceCursor:
             self._next_fetchone = (10,)
         elif "with face_vecs" in normalized:
             self._next_fetchall = list(self.match_rows)
+        elif "from hangchodiemdanh" in normalized:
+            self._next_fetchone = (1,) if self.queue_inserts else None
         elif "insert into nhatkyxacthuc" in normalized:
             if self.fail_on_audit is not None:
                 raise self.fail_on_audit
@@ -87,6 +89,31 @@ class _FakeConn:
 
 
 class AttendanceEdgeCaseTests(unittest.TestCase):
+    def test_online_challenge_before_queue(self):
+        cursor = _FakeAttendanceCursor(match_rows=[(1, 5, "QA", .4)])
+        face = {"vector": [.1] * 512, "bbox": [10, 20, 110, 120]}
+        with patch("main.get_connection", return_value=_FakeConn(cursor)), \
+             patch("main.head_challenge", main.HeadChallenge()), \
+             patch("liveness.secrets.choice", return_value=1), \
+             patch("main.ai_core_client.process_frame") as detect:
+            def scan(offset, image, count=1):
+                detect.return_value = [dict(face, nose_offset=offset)] * count
+                response = self.client.post("/api/v1/diem-danh", json={
+                    "ca_hoc_id": 1, "frame_base64": image, "loai_dot": "dau_gio"})
+                self.assertEqual(response.status_code, 200, response.text)
+                return response.json()
+
+            self.assertEqual(scan(0, "AAAA", 2)["ket_qua"][0]["ket_qua"], "nhieu_mat")
+            self.assertFalse(scan(None, "AAAA")["ket_qua"][0]["nhan_dien"])
+            with patch("liveness.monotonic", side_effect=range(7)):
+                for angle, image in [(0, "AAAA"), (0, "AAAA"), (-.3, "AAAB"),
+                                     (.3, "AAAC"), (-.3, "AAAD"), (0, "AAAA")]:
+                    result = scan(angle, image)
+                    self.assertEqual(ui.phan_loai_phan_hoi_quet(result)[0], "trung_tinh")
+                    self.assertEqual(cursor.queue_inserts, 0)
+                self.assertTrue(scan(0, "AAAE")["ket_qua"][0]["nhan_dien"])
+                self.assertEqual(cursor.queue_inserts, 1)
+
     def setUp(self):
         self.client = TestClient(main.app)
         self.addCleanup(self.client.close)
