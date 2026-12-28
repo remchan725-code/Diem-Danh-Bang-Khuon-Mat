@@ -89,7 +89,7 @@ export async function teachers(ctx,term=''){
     await teachers(ctx,linking?'':$('input').value)
    }catch(err){
     form.querySelector('small').textContent=({'42501':'Không có quyền thực hiện.','23505':'Tài khoản hoặc email đã được liên kết.',
-     '22P02':'UUID không đúng định dạng.','22023':'Kiểm tra họ tên, lớp và trạng thái tài khoản.',
+     '23P01':'Giảng viên đã có ca trùng giờ ở lớp khác.','22P02':'UUID không đúng định dạng.','22023':'Kiểm tra họ tên, lớp và trạng thái tài khoản.',
      P0002:'Kiểm tra UUID, vai trò và trạng thái xác nhận email.'})[err.code]||'Chưa xác minh được kết quả. Tải lại danh sách trước khi thử lại.'
    }finally{controls.forEach(c=>c.disabled=false)}
   }

@@ -50,6 +50,12 @@ $env:FACE_PAD_THRESHOLD = '0.5'
 
 Backend yêu cầu điểm qua kết nối nội bộ tới AI Core. Điểm dưới ngưỡng trả `khong_dat_pad`, bỏ qua mặt đó khi tìm ứng viên. Thiếu mô hình hoặc thiếu điểm hợp lệ trên mặt đủ chất lượng trả HTTP 503, không tự tắt kiểm tra. Áp dụng trên API quét trực tuyến, chưa áp dụng cho đăng ký ảnh, nhập mã và luồng offline.
 
+## Đọc điểm trong nhật ký xác thực
+
+Ở chế độ `passive` và `hybrid`, mỗi bản ghi xác thực của API quét lưu điểm `pad_real` do AI Core trả cho khuôn mặt tương ứng vào `NhatKyXacThuc.diem_song`. PostgreSQL lưu bốn chữ số thập phân. Quyết định dùng điểm gốc trước khi làm tròn. Điểm 0 là giá trị hợp lệ. NULL nghĩa là không có phép đo, chẳng hạn khi tắt PAD hoặc ảnh không đạt chất lượng.
+
+Mặt bị chặn ở bước PAD có lý do `khong_dat_pad` và chưa được gắn sinh viên. Điểm PAD cao không bảo đảm khớp danh tính. Ở chế độ kết hợp, các bước đang chờ quay đầu không tạo bản ghi. Khi vào hàng chờ, điểm lưu là của khung hoàn thành thử thách. Dùng dữ liệu thu mẫu riêng để tính tỷ lệ lỗi theo khung.
+
 ## So sánh các chế độ trong phòng thử
 
 ```powershell

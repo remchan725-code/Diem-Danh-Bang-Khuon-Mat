@@ -1,6 +1,7 @@
 -- Dùng sau fixture của admin_migration.psql. Mọi thay đổi dữ liệu được rollback.
 \set ON_ERROR_STOP on
 BEGIN;
+SET LOCAL TIME ZONE 'Asia/Ho_Chi_Minh';
 SET LOCAL plpgsql.check_asserts = on;
 CREATE FUNCTION pg_temp.expect_error(stmt text, expected text)
 RETURNS void LANGUAGE plpgsql AS $$
@@ -18,12 +19,44 @@ BEGIN
     ASSERT NOT has_function_privilege('authenticated','public.prevent_role_escalation()','execute');
     ASSERT NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='auth.users'::regclass AND NOT tgisinternal);
 END $$;
+-- Exercise all schedule rules in a subtransaction so the existing audit counts stay stable.
+SAVEPOINT schedule_tests;
+SET LOCAL ROLE authenticated;
+DO $$
+DECLARE
+    item int;
+    teacher uuid := lpad('1',32,'0')::uuid;
+BEGIN
+    PERFORM set_config('request.jwt.claim.sub',teacher::text,true);
+    PERFORM pg_temp.expect_error($q$SELECT rpc_quan_ly_ca_hoc('THEM_CA_HOC',NULL,1,CURRENT_DATE+6,'08:00','09:00')$q$,'42501');
+    PERFORM pg_temp.expect_error($q$SELECT rpc_quan_ly_ca_hoc('XOA_CA_HOC',1,p_ly_do=>'QA')$q$,'42501');
+    PERFORM set_config('request.jwt.claim.sub',lpad('3',32,'0'),true);
+    PERFORM pg_temp.expect_error($q$DELETE FROM cahoc WHERE id=1$q$,'42501');
+    PERFORM pg_temp.expect_error($q$SELECT rpc_doi_ca_hoc(1,CURRENT_DATE+6,'11:00','12:00','QA')$q$,'P4001');
+    PERFORM pg_temp.expect_error($q$SELECT rpc_quan_ly_ca_hoc('XOA_CA_HOC',1,p_ly_do=>'QA')$q$,'P4001');
+    PERFORM pg_temp.expect_error($q$SELECT rpc_quan_ly_ca_hoc('THEM_CA_HOC',NULL,1,CURRENT_DATE, '00:00','01:00')$q$,'P4001');
+    PERFORM pg_temp.expect_error($q$SELECT rpc_quan_ly_ca_hoc('THEM_CA_HOC',NULL,1,CURRENT_DATE+6,'08:00','08:00')$q$,'22023');
+    item := rpc_quan_ly_ca_hoc('THEM_CA_HOC',NULL,1,CURRENT_DATE+6,'08:00','10:00',' A301 ');
+    PERFORM pg_temp.expect_error($q$SELECT rpc_quan_ly_ca_hoc('THEM_CA_HOC',NULL,1,CURRENT_DATE+6,'07:00','11:00')$q$,'23P01');
+    PERFORM pg_temp.expect_error($q$SELECT rpc_quan_ly_ca_hoc('THEM_CA_HOC',NULL,2,CURRENT_DATE+6,'09:30','10:30','a301')$q$,'23P01');
+    PERFORM rpc_quan_ly_ca_hoc('THEM_CA_HOC',NULL,1,CURRENT_DATE+6,'10:00','11:00','A301');
+    PERFORM rpc_quan_ly_ca_hoc('THEM_CA_HOC',NULL,2,CURRENT_DATE+6,'09:00','10:00','A301','truc_tuyen');
+    PERFORM pg_temp.expect_error(format('SELECT rpc_quan_ly_giang_vien(''PHAN_CONG'',%L,NULL,2)',teacher),'23P01');
+    ASSERT rpc_quan_ly_ca_hoc('XOA_CA_HOC',item,p_ly_do=>'QA')=item;
+    ASSERT (SELECT count(*) FROM nhatkyquantri WHERE doi_tuong='CaHoc' AND doi_tuong_id=item::text)=2;
+    ASSERT rpc_quan_ly_giang_vien('PHAN_CONG',teacher,NULL,2);
+    PERFORM pg_temp.expect_error($q$SELECT rpc_quan_ly_ca_hoc('THEM_CA_HOC',NULL,1,CURRENT_DATE+6,'08:59','09:30','B4')$q$,'23P01');
+    PERFORM pg_temp.expect_error($q$SELECT rpc_quan_ly_ca_hoc('THEM_CA_HOC',NULL,1,CURRENT_DATE+6,'09:00','10:00',NULL,'truc_tuyen')$q$,'23P01');
+END $$;
+RESET ROLE;
+ROLLBACK TO schedule_tests;
 UPDATE auth.users SET email = 'qa' || right(id::text,1) || '@example.invalid',
     email_confirmed_at = CASE WHEN right(id::text,1)='1' THEN now() END;
 INSERT INTO public.lichsudiemdanh(id,ca_hoc_id,sinh_vien_id,trang_thai,dau_gio,cuoi_gio,is_synced)
 SELECT 100+lop_id,id,lop_id,'co_mat',true,true,true FROM public.cahoc;
-INSERT INTO public.cahoc(id,lop_id,ngay,gio_bat_dau)
-VALUES (201,1,CURRENT_DATE+1,'08:00'),(202,2,CURRENT_DATE+1,'08:00');
+INSERT INTO public.cahoc(id,lop_id,ngay,gio_bat_dau,gio_ket_thuc)
+VALUES (201,1,CURRENT_DATE+1,'08:00','09:00'),(202,2,CURRENT_DATE+1,'08:00','09:00'),
+       (203,1,CURRENT_DATE+1,'10:00','11:00');
 SET LOCAL ROLE authenticated;
 DO $$
 DECLARE
@@ -53,7 +86,9 @@ BEGIN
     PERFORM pg_temp.expect_error(edit_sql,'42501');
     PERFORM pg_temp.expect_error('SELECT rpc_doi_ca_hoc(201,CURRENT_DATE,''11:00'',''10:00'',''QA'')','22023');
     PERFORM pg_temp.expect_error('SELECT rpc_doi_ca_hoc(201,CURRENT_DATE,''09:00'',''10:00'',NULL)','22023');
-    PERFORM pg_temp.expect_error('SELECT rpc_doi_ca_hoc(201,CURRENT_DATE,''08:00'',''09:00'',''QA'')','23505');
+    PERFORM pg_temp.expect_error('SELECT rpc_doi_ca_hoc(201,CURRENT_DATE+1,''10:00'',''11:00'',''QA'')','23P01');
+    PERFORM pg_temp.expect_error('SELECT rpc_doi_ca_hoc(201,CURRENT_DATE+1,''09:30'',''10:30'',''QA'')','23P01');
+    PERFORM pg_temp.expect_error('SELECT rpc_doi_ca_hoc(201,CURRENT_DATE-1,''08:00'',''09:00'',''QA'')','P4001');
     EXECUTE move_sql INTO result;
     ASSERT result = '{"id":201,"changed":true}'::jsonb;
     ASSERT (SELECT ngay FROM cahoc WHERE id=201)=CURRENT_DATE+2;
@@ -78,6 +113,9 @@ SELECT id,loai,'dong',now() FROM cahoc CROSS JOIN (VALUES ('dau_gio'),('cuoi_gio
 WHERE id < 200;
 INSERT INTO dotdiemdanh(ca_hoc_id,loai,trang_thai) VALUES(201,'dau_gio','mo');
 SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub',lpad('3',32,'0'),true);
+SELECT pg_temp.expect_error($q$SELECT rpc_quan_ly_ca_hoc('XOA_CA_HOC',201,p_ly_do=>'QA')$q$,'P4002');
+SELECT set_config('request.jwt.claim.sub',lpad('1',32,'0'),true);
 DO $$
 BEGIN
     PERFORM pg_temp.expect_error('SELECT rpc_doi_ca_hoc(201,CURRENT_DATE,''09:00'',''10:00'',''QA'')','22023');

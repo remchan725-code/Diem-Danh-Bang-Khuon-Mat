@@ -63,8 +63,7 @@ class TeacherTests(unittest.TestCase):
             self.assertEqual(token.call_args.kwargs["json"], {"refresh_token": "r"})
             self.assertEqual(req.call_args.kwargs["headers"]["Authorization"], "Bearer new")
 
-    @unittest.skipUnless(os.getenv("FACEID_QA_PORT"), "Requires isolated local PostgreSQL with vector")
-    def test_two_classes(self):
+    def prepare_classes(self):
         schema = "qa_" + uuid4().hex
         def connect():
             conn = psycopg2.connect(host="127.0.0.1", port=int(os.environ["FACEID_QA_PORT"]),
@@ -98,6 +97,92 @@ class TeacherTests(unittest.TestCase):
         self.auth.side_effect = lambda url, headers, **kw: Mock(
             status_code=200, json=lambda: {"id": identity(int(headers["Authorization"].split()[1]))["id"],
                                            "app_metadata": identity(1)["app_metadata"]})
+        return conn
+
+    @unittest.skipUnless(os.getenv("FACEID_QA_PORT"), "Requires isolated local PostgreSQL with vector")
+    def test_pad_one_to_many(self):
+        import base64
+        from decimal import Decimal
+        from types import SimpleNamespace
+        import cv2
+        import numpy as np
+        from ai_service import insightface_run as core
+
+        conn = self.prepare_classes()
+        self.client.headers["Authorization"] = "Bearer 1"
+        self.enterContext(patch("main.PAD_THRESHOLD", .5))
+        self.enterContext(patch("main.head_challenge", None))
+        with conn, conn.cursor() as cur:
+            # The closest match overall belongs to class 2. Class 1 has two candidates.
+            cur.execute("UPDATE SinhVien SET vector_tho=%s::vector WHERE lop_id=2",
+                        ([-1.] * 512,))
+            cur.execute("INSERT INTO SinhVien(ma_sv,ho_ten,lop_id,vector_tho) "
+                        "VALUES ('QA3','C',1,%s::vector) RETURNING id", ([-1.] * 511 + [1.],))
+            target = cur.fetchone()[0]
+
+        ai = TestClient(core.app)
+        self.addCleanup(ai.close)
+        model = self.enterContext(patch.object(core, "app_ai"))
+        pad = self.enterContext(patch.object(core.passive, "real_score"))
+        self.enterContext(patch.object(main.ai_core_client.httpx, "post",
+            side_effect=lambda url, json, timeout: ai.post("/api/v1/process-frame", json=json)))
+        tile = np.repeat(((np.indices((112, 112)).sum(axis=0)//8 % 2)*100+70)
+                         .astype(np.uint8)[:, :, None], 3, axis=2)
+
+        def face(i, vector, nose=56):
+            return SimpleNamespace(bbox=np.array([112*i, 0, 112*(i+1), 112]), det_score=.98,
+                                   embedding=np.array(vector, dtype=np.float32),
+                                   kps=np.array([[36, 40], [76, 40], [nose, 60], [42, 80], [70, 80]]))
+
+        def scan(round_name, image):
+            encoded = base64.b64encode(cv2.imencode(".png", image)[1]).decode()
+            response = self.client.post(API + "/diem-danh", json=dict(
+                ca_hoc_id=1, loai_dot=round_name, frame_base64=encoded))
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()["ket_qua"]
+
+        base = API + "/ca-hoc/1/dot-diem-danh/"
+        start = base + "dau_gio"
+        self.assertEqual(self.client.post(start + "/mo").status_code, 200)
+        model.get.return_value = [face(0, [1]*512), face(1, [1]*512),
+                                  face(2, [1, -1]*256), face(3, [-1]*512)]
+        pad.side_effect = [0., .87654, .91236]
+        results = scan("dau_gio", np.hstack([tile, np.zeros_like(tile), tile, tile]))
+        self.assertEqual([r["ket_qua"] for r in results],
+                         ["khong_dat_pad", "anh_loi", "khong_du_giong", "cho_giang_vien_xac_nhan"])
+        self.assertEqual(results[-1]["sinh_vien_id"], target)
+        with conn, conn.cursor() as cur:
+            cur.execute("SELECT diem_song FROM NhatKyXacThuc ORDER BY id")
+            self.assertEqual(cur.fetchall(), [(Decimal("0"),), (None,), (Decimal(".8765"),),
+                                              (Decimal(".9124"),)])
+        self.assertEqual([r["ma_sv"] for r in self.client.get(start + "/hang-cho").json()], ["QA3"])
+        self.assertEqual(self.client.post(start + "/xac-nhan").status_code, 200)
+
+        end = base + "cuoi_gio"
+        self.assertEqual(self.client.post(end + "/mo").status_code, 200)
+        pad.side_effect = [.81, .24, .85, .88, .93]
+        with patch("main.head_challenge", main.HeadChallenge()), \
+             patch("liveness.secrets.choice", return_value=1), \
+             patch("liveness.monotonic", side_effect=[0, 2, 3, 4]):
+            for i, nose in enumerate([56, 68, 68, 44, 56]):
+                model.get.return_value = [face(0, [-1]*512, nose)]
+                result, = scan("cuoi_gio", tile+i)
+                if i < 4:
+                    self.assertEqual(result["ket_qua"], "khong_dat_pad" if i == 1 else "kiem_tra_song")
+                    self.assertEqual(self.client.get(end + "/hang-cho").json(), [])
+                else:
+                    self.assertEqual(result["sinh_vien_id"], target)
+        self.assertEqual(self.client.post(end + "/xac-nhan").status_code, 200)
+        with conn, conn.cursor() as cur:
+            cur.execute("SELECT sinh_vien_id, dau_gio, cuoi_gio, trang_thai FROM LichSuDiemDanh "
+                        "WHERE ca_hoc_id=1 ORDER BY sinh_vien_id")
+            self.assertEqual(cur.fetchall(), [(1, False, False, "vang"), (target, True, True, "co_mat")])
+            cur.execute("SELECT diem_song FROM NhatKyXacThuc ORDER BY id DESC LIMIT 2")
+            self.assertEqual(cur.fetchall(), [(Decimal(".93"),), (Decimal(".24"),)])
+
+    @unittest.skipUnless(os.getenv("FACEID_QA_PORT"), "Requires isolated local PostgreSQL with vector")
+    def test_two_classes(self):
+        conn = self.prepare_classes()
         for i, other in [(1, 2), (2, 1)]:
             self.client.headers["Authorization"] = f"Bearer {i}"
             self.assertEqual([r["id"] for r in self.client.get(CLASSES).json()], [i])

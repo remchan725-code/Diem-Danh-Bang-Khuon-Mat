@@ -16,12 +16,13 @@
 ## 2. Ưu Tiên Trung Bình (Pha 1 Web Admin, Nghiệp Vụ & Thực Nghiệm Pha 2)
 
 3. **[Web Admin — Các mục Pha 1 & Pha 2 còn lại (đã xong Mục 1, 2, 4 và phần GV của Mục 6)]** Theo checklist 27/12 trong `nhật ký dự án.txt`:
-   - *Pha 1 còn lại:* Mục 3 (**tab Ca học** — tạo/xóa + `phong_hoc`/`hinh_thuc`/`loai_ca`/`DotDiemDanh`), Mục 5 (công tắc `CauHinhQuyenGiangVien`), Mục 6 phần còn lại (tài khoản `sinh_vien`/admin & liên kết `SinhVien.user_id`), Mục 7 (xem `NhatKyQuanTri`), Mục 8 (Dashboard + thống kê 3 góc nhìn & xuất CSV/Excel Web), Mục 9 (cổng `sinh_vien`, `data.js` đang chặn).
+   - *Pha 1 còn lại:* Mục 5 (công tắc `CauHinhQuyenGiangVien`), Mục 6 phần còn lại (tài khoản `sinh_vien`/admin & liên kết `SinhVien.user_id`), Mục 7 (xem `NhatKyQuanTri`), Mục 8 (Dashboard + thống kê 3 góc nhìn & xuất CSV/Excel Web).
+   - Mục 9 đã đạt QA cục bộ trên web chung. Còn thiếu giao diện quản trị liên kết UUID sinh viên ở Mục 6. Cần kiểm tra RLS trên môi trường đích trước khi triển khai.
    - *Pha 2:* Mục 11–14 (đăng ký mặt qua FastAPI + Runtime Backend URL `dev_admin`, SV tự nộp chờ duyệt, màn duyệt `v_yeu_cau_khuon_mat_an_toan`, xem `NhatKyXacThuc`).
-4. **[Nghiệp vụ — Quy tắc Ca học cần chốt trước khi làm Mục 3]** `rpc_doi_ca_hoc` & tạo ca mới cần chốt quy tắc lịch trong quá khứ và 2 khoảng giờ giao nhau một phần (`docs/phan_quyen_giang_vien.md`).
+4. **[Triển khai Ca học]** Đã kiểm tra quy tắc lịch ở QA cục bộ. Cần rà lịch cũ thiếu giờ kết thúc và xung đột tồn tại trước khi áp dụng `FaceID-Database/session_admin.sql` trên Cloud. Chưa cập nhật Vercel.
 5. **[AI Core & Anti-spoofing (Pha 2) — Dữ liệu thực nghiệm & audit chưa đủ]**
    - Hiệu chỉnh PAD (`tools/pad_calibration.py`) mới có 4 lượt thăm dò trên DroidCam (`live` 2, `screen` 1, `replay` 1) — **chưa có lượt `print` (ảnh in giấy)**, chưa đủ cỡ mẫu nhiều người/nhiều ánh sáng và chưa đo độc lập để đổi ngưỡng khỏi mặc định (`PAD=0.5`, `NGUONG_KHOP=0.4`, `FACE_LIVENESS=off`).
-   - `FaceID-Backend/main.py` (`ghi_audit_log`) chưa truyền `face.get("pad_real")` vào cột `NhatKyXacThuc.diem_song` khi bật `passive`/`hybrid`.
+   - `diem_song` đã được kiểm thử trên PostgreSQL tạm. Nhật ký chỉ ghi các sự kiện xác thực, không ghi từng khung đang chờ động tác. Dùng công cụ đo PAD để phân tích đủ các khung.
    - Chưa chạy e2e 1:N trực tuyến (`DroidCam/Webcam → AI Core → hàng chờ → chốt ca`) bằng tài khoản `giang_vien` QA thật; cần chốt lâu dài field `embedding` vs `vector` (đang cô lập ở `ai_core_client.py`).
 6. **[Web Admin & SQL — Chi tiết biên nhỏ]**
    - Ô tìm kiếm ở Sổ điểm danh (`main.js`) và Lớp học (`classroom.js:90`) chưa bỏ dấu tiếng Việt (lệch với `students.js` và `teachers.js`); `students.js:35-36` còn 2 dòng `aria-pressed` thừa.

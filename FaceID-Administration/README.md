@@ -1,9 +1,26 @@
-# FaceID – Sổ điểm danh
+# FaceID – Hệ thống điểm danh dùng chung
+
+Cả ba vai trò dùng một địa chỉ, một trang đăng nhập và một bản build Vite.
+Tên thư mục FaceID-Administration và tên dự án Vercel được giữ để tương thích.
+Giao diện lấy vai trò đang hoạt động từ NguoiDungHeThong theo UUID Supabase Auth.
+RLS và các RPC kiểm tra quyền ở cơ sở dữ liệu.
+
+| Vai trò | Phạm vi | Thao tác |
+| --- | --- | --- |
+| dev_admin | Toàn hệ thống | Quản lý lớp, ca, sinh viên, giảng viên và sổ điểm danh theo quy tắc nghiệp vụ |
+| giang_vien | Lớp được phân công | Xem danh sách, ca học và sổ. Dời ca hoặc điều chỉnh điểm danh khi được bật từng quyền |
+| sinh_vien | Hồ sơ cá nhân và lớp đã ghi danh | Xem lịch, hai lượt và thống kê bản ghi cá nhân theo lớp |
+
+Sinh viên cần SinhVien.user_id trùng UUID đăng nhập. Thiếu liên kết thì ứng dụng
+dừng trước khi tải lịch. Không tự liên kết theo email hay mã sinh viên.
+Trong QA, kiểm tra thêm sinh viên cùng lớp và thử gọi RPC sửa trực tiếp.
+
+## Chạy cục bộ
 
 Trong FaceID-Administration, chạy `npm ci`, sau đó `npm run dev`. Mở URL Vite in ra.
 Dùng `npm run build` để đóng gói và `npm test` để thử giao diện mẫu trên Edge.
 
-Khi thiếu cả hai biến cấu hình, trang dùng dữ liệu giả lưu trong bộ nhớ.
+Khi thiếu cả hai biến cấu hình, chỉ máy chủ phát triển dùng dữ liệu giả lưu trong bộ nhớ. Bản production báo thiếu cấu hình.
 Thử sửa điểm danh ở CNTT 01, dời ca ở CNTT 03. Tải lại trang để đặt lại.
 Số liệu đếm bản ghi đã có trong lịch sử. Sinh viên chưa có bản ghi không được tính vắng tự động.
 
@@ -11,7 +28,7 @@ Số liệu đếm bản ghi đã có trong lịch sử. Sinh viên chưa có b�
 
 Dùng môi trường có schema quản trị, RLS và RPC theo ../docs/phan_quyen_giang_vien.md.
 Tài khoản Auth cần có dòng nguoidunghethong đang hoạt động với vai trò dev_admin
-hoặc giang_vien. Giảng viên cần phân công và quyền tương ứng để sửa.
+hoặc giang_vien hoặc sinh_vien. Giảng viên cần phân công và quyền tương ứng để sửa.
 Tạo .env.local và khởi động lại Vite.
 
 ```
@@ -76,9 +93,30 @@ sinh viên thuộc các lớp đó. Lớp ngoài phạm vi phụ trách không h
 Hệ thống đã có migration giảng viên cần nạp FaceID-Database/class_admin.sql
 trước khi cập nhật Web Admin. Migration tổng đã bao gồm tệp này.
 
+## Ca học
+
+Trên cơ sở dữ liệu đã có các chức năng quản trị lớp, áp dụng
+`FaceID-Database/session_admin.sql` trong một giao dịch **trước** khi cập nhật Web Admin.
+Với cơ sở dữ liệu mới, `migration_admin_from_8.psql` đã nạp tệp này.
+Giữ schema `faceid_private` ngoài danh sách schema Data API. Không cần đưa khóa
+dịch vụ vào trình duyệt. Nếu triển khai lại bản cũ, không tự gỡ các kiểm tra lịch.
+
+- Tab Ca học cho phép lọc lớp và ngày, xem trạng thái hai đợt, giờ mở và đóng, mở sổ theo ca.
+- Quản trị viên tạo, dời hoặc xóa ca tương lai. Cần lý do khi dời hoặc xóa.
+  Ca đã bắt đầu theo giờ Việt Nam chỉ được xem. Ca có đợt điểm danh, lịch sử
+  hoặc nhật ký xác thực cũng bị khóa. Giảng viên chỉ dời ca được phân công
+  khi bật quyền. Việc điều chỉnh trạng thái điểm danh có quy tắc riêng.
+- Giờ kết thúc phải sau giờ bắt đầu trong cùng ngày. Được phép xếp nối tiếp.
+  Chặn giao nhau nếu chung lớp, chung giảng viên được phân công hoặc trùng tên
+  phòng của hai ca tại lớp (bỏ khoảng trắng hai đầu và không phân biệt hoa thường).
+  Phòng trống chưa được xếp. Giờ kết thúc bị thiếu ở dữ liệu cũ được tính tới cuối ngày.
+- PostgreSQL kiểm tra cả khi thêm phân công. Các ca cũ không bị sửa tự động.
+  Bản demo không có dữ liệu phân công thật. Kiểm tra quy tắc giảng viên bằng
+  `tests/admin_migration.psql` trên cơ sở dữ liệu tạm và `npm run test:auth`.
+
 ## Vercel production
 
-Web Admin chạy tại https://faceid-admin.vercel.app/ trong dự án faceid-admin,
+Địa chỉ triển khai hiện có là https://faceid-admin.vercel.app/ trong dự án faceid-admin,
 nhóm to-doi-vibe-code. Đây là bản tĩnh từ dist, không tự đồng bộ Git.
 Build lại bằng npm run build sau khi kiểm tra cấu hình .env.local.
 Chỉ triển khai nội dung dist. Không đặt tệp môi trường hoặc khóa riêng trong dist.

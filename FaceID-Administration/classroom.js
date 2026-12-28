@@ -1,10 +1,10 @@
-import {db,demo,read} from './data'
+import {db,demo,read,sampleSessions} from './data'
 
-export const classes=[{id:1,ten_lop:'CNTT 01'}]
+export const classes=sampleSessions.map(s=>({id:s.lop_id,...s.lophoc}))
 export const sample=[{id:1,ma_sv:'SV24001',ho_ten:'Nguyễn Minh Anh',lop_id:1,khoa:'K24',co_vector_khuon_mat:true,groups:new Set([1])}]
 
-async function loadClasses(){
- if(demo)return classes.map(c=>({...c,so_sv:sample.filter(s=>s.groups.has(c.id)).length,so_ca:0,giang_vien:[]}))
+export async function loadClasses(){
+ if(demo)return classes.map(c=>({...c,so_sv:sample.filter(s=>s.groups.has(c.id)).length,so_ca:sampleSessions.filter(s=>s.lop_id===c.id).length,giang_vien:[]}))
  const rows=[]
  for(;;){
   const batch=await read(db.rpc('rpc_danh_sach_lop').order('id').range(rows.length,rows.length+499))
@@ -28,9 +28,12 @@ async function save(action,id,name,row){
  }
  if(name&&classes.some(c=>c.id!==id&&c.ten_lop.toLowerCase()===name.toLowerCase()))throw {code:'23505'}
  if(action==='THEM_LOP')classes.push({id:Math.max(0,...classes.map(c=>c.id))+1,ten_lop:name})
- if(action==='SUA_LOP')classes.find(c=>c.id===id).ten_lop=name
+ if(action==='SUA_LOP'){
+  classes.find(c=>c.id===id).ten_lop=name
+  sampleSessions.filter(s=>s.lop_id===id).forEach(s=>s.lophoc.ten_lop=name)
+ }
  if(action==='XOA_LOP'){
-  if(sample.some(s=>s.groups.has(id)))throw {code:'23503'}
+  if(sample.some(s=>s.groups.has(id))||sampleSessions.some(s=>s.lop_id===id))throw {code:'23503'}
   classes.splice(classes.findIndex(c=>c.id===id),1)
  }
  return true

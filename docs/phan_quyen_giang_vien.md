@@ -96,9 +96,13 @@ ID trên là dữ liệu QA. Với changed=false, hiển thị “Dữ liệu kh
 Khi gặp 42501, báo thiếu quyền. Với 22023, kiểm tra dữ liệu và trạng thái ca.
 Với 23505 khi dời ca, yêu cầu chọn lịch khác. Các mã này là SQLSTATE.
 
-Hàm dời ca hiện chặn ca có lượt đang mở, có thời điểm mở hoặc đóng, hoặc
-đã có lịch sử điểm danh. Cần xác nhận riêng quy định về lịch trong quá khứ
-và các khoảng giờ giao nhau trước khi triển khai.
+Sau khi nạp `session_admin.sql`, giảng viên được phân công và có quyền dời ca
+chỉ có thể chuyển từ một ca chưa bắt đầu sang một thời điểm tương lai (giờ Việt Nam).
+Ca có đợt điểm danh, lịch sử hoặc nhật ký xác thực bị khóa. Chỉ dev_admin được tạo
+và xóa qua `rpc_quan_ly_ca_hoc`. Hai ca được nối tiếp. Ca giao nhau bị chặn nếu
+cùng lớp, chung giảng viên được phân công hoặc dùng cùng phòng trực tiếp.
+Khi phân công thêm giảng viên, hệ thống cũng kiểm tra các ca chưa kết thúc.
+SQLSTATE 23P01 báo trùng lịch, P4001 báo thời gian đã qua và P4002 báo có dữ liệu liên kết.
 
 ## Giảng viên và phân công
 

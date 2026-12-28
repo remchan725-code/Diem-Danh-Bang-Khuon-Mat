@@ -101,7 +101,10 @@ class AttendanceEdgeCaseTests(unittest.TestCase):
                 detect.assert_called_with("AAAA", check_passive=True)
                 if score is None:
                     self.assertEqual(response.status_code, 503)
-                elif score < .5:
+                    self.assertEqual(cursor.audit_params, [])
+                else:
+                    self.assertEqual(cursor.audit_params[-1][5], score)
+                if score is not None and score < .5:
                     self.assertEqual(response.json()["ket_qua"][0]["ket_qua"], "khong_dat_pad")
                     self.assertEqual(cursor.audit_params[-1][3], "khong_dat_pad")
                 self.assertEqual(cursor.queue_inserts, int(score == .8))
@@ -130,6 +133,7 @@ class AttendanceEdgeCaseTests(unittest.TestCase):
                     self.assertEqual(cursor.queue_inserts, 0)
                 self.assertTrue(scan(0, "AAAE")["ket_qua"][0]["nhan_dien"])
                 self.assertEqual(cursor.queue_inserts, 1)
+                self.assertIsNone(cursor.audit_params[-1][5])
 
     def setUp(self):
         self.client = TestClient(main.app)
