@@ -187,3 +187,40 @@ nav{flex-wrap:wrap}
 .reports td:nth-child(n):before{content:none}
 @media(max-width:600px){.reports h1{font-size:24px}.reportActions label{width:100%}.reportActions button{flex:1}}
 nav button{min-width:max-content}
+
+.overview{--accent:#076f64;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.overview p{color:#53677a;line-height:1.5;margin:6px 0 0}
+.overview h3{font-size:14px;margin:20px 0 6px;color:#53677a}
+.dashMetrics,.dashGrid{display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.dashMetrics{grid-template-columns:repeat(4,minmax(0,1fr));margin:22px 0 16px;color:#526578}
+.overview .panel{padding:22px}
+.dashMetrics b{display:block;font-size:30px;margin-top:9px;color:#132d43}
+.dashMetrics .panel:first-child{background:#15374c;color:#dcf5fa}
+.dashMetrics .panel:first-child b{color:white}
+.overview .panel section{padding:0;flex-direction:row;align-items:center;flex-wrap:wrap}
+.overview button{color:var(--accent);padding:9px 12px}
+.overview [data-go]{border:none;padding:7px 0}
+.overview [data-go=book]{margin-top:12px}
+.dashChart,.dashLine{display:flex;align-items:center;gap:12px}
+.dashChart{margin:20px 0;gap:8%}
+.dashChart>div:last-child{flex:1}
+.dashRing{width:min(42%,158px);aspect-ratio:1;border-radius:50%;display:grid;place-items:center;background:conic-gradient(#098777 var(--on),#e6a035 0 var(--late),var(--rest) 0)}
+.dashRing b{display:grid;place-items:center;background:white;border-radius:50%;width:76%;aspect-ratio:1;font-size:clamp(18px,2.2vw,28px)}
+.dashLine{padding:13px 0;border-bottom:1px solid #edf1f4}
+.dashLine>:last-child{margin-left:auto;white-space:nowrap}
+.dashLine i{width:10px;height:10px;border-radius:50%;background:#098777}
+.dashLine:nth-child(2) i{background:#e6a035}
+.dashLine:nth-child(3) i{background:#cb5262}
+.dashLine>div{flex:1}
+.dashLine meter{width:32%;height:16px}
+.dashList{max-height:270px;overflow:auto;margin-top:12px}
+.overview [data-lesson]{width:100%;text-align:left;border:0;border-top:1px solid #edf1f4;justify-content:flex-start;padding:14px 0;color:#192d43}
+.overview [data-lesson] p{font-weight:400}
+.overview [data-lesson] span{background:#e2f5f1;color:var(--accent);margin-left:auto;white-space:nowrap}
+@media(max-width:840px){
+ .dashMetrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+ .dashGrid{grid-template-columns:minmax(0,1fr)}
+ .overview .panel{padding:15px}
+ .dashLine{gap:6px}
+ .overview [data-lesson]{flex-wrap:wrap}
+}

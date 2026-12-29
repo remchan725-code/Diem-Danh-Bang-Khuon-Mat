@@ -2,13 +2,13 @@ import {demo,load,pages,records} from './data'
 
 const labels={co_mat:'Có mặt',tre:'Đi trễ',vang:'Vắng'}
 const rate=t=>t.total?Math.round(1000*(t.co_mat+t.tre)/t.total)/10:null
-const percent=t=>t.total?rate(t).toLocaleString('vi-VN')+'%':'—'
+export const percent=t=>t.total?rate(t).toLocaleString('vi-VN')+'%':'—'
 const empty=()=>({total:0,co_mat:0,tre:0,vang:0})
 function count(t,r){
  t.total++
  t[r.trang_thai]++
 }
-function summarize(rows,byPerson){
+export function summarize(rows,byPerson){
  const total=empty(),groups=new Map()
  for(const r of rows){
   const key=byPerson?r.sinh_vien_id:r.session.lop_id
@@ -20,9 +20,9 @@ function summarize(rows,byPerson){
  return {total,groups:[...groups.values()].sort((a,b)=>a.name.localeCompare(b.name,'vi'))}
 }
 
-async function fetchRows(ctx){
+export async function fetchRows(ctx,initial){
  // Re-read the active role and class assignments under the current Auth session.
- const p=await load({id:ctx.userId})
+ const p=initial??await load({id:ctx.userId})
  if(p.blocked||p.admin!==ctx.admin||p.student?.id!==ctx.student?.id)throw Error('scope')
  const sessions=new Map(p.sessions.map(s=>[s.id,s]))
  const entries=demo?(await Promise.all(p.sessions.map(async s=>
@@ -40,7 +40,7 @@ async function fetchRows(ctx){
  // Classes without sessions are selectable too. Supabase RLS scopes the list.
  const classes=demo?p.sessions.map(s=>({id:s.lop_id,ten_lop:s.lophoc?.ten_lop})):
   p.classes??await pages('lophoc','id,ten_lop')
- return {rows,classes:new Map(classes.map(c=>[String(c.id),c.ten_lop]))}
+ return {rows,sessions:p.sessions,classes:new Map(classes.map(c=>[String(c.id),c.ten_lop]))}
 }
 
 const detail=['Ngày','Giờ bắt đầu','Lớp học phần','Mã sinh viên','Họ tên','Đầu giờ','Cuối giờ','Trạng thái']

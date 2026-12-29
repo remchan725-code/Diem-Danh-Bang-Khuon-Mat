@@ -170,3 +170,17 @@ Mỗi bản ghi của một sinh viên trong một ca được tính một lần
 CSV UTF-8 xuất chi tiết. Excel (.xlsx) có trang Tổng hợp và Chi tiết. Cả hai lấy toàn bộ kết quả đã lọc, kể cả các trang chưa xem. Khi xuất, web tải lại hồ sơ và dữ liệu theo RLS của phiên hiện tại. Nếu mất quyền xem lớp đã chọn, web hủy xuất. Tệp đã tải có thông tin sinh viên, cần giữ trong phạm vi người được phép.
 
 Chạy npm ci rồi npm test và npm run test:auth (cần Edge và Docker). QA dùng dữ liệu tạm. Chưa đo tải lớn vì thống kê hiện tổng hợp trong trình duyệt.
+
+## Mục 9 – Tổng quan
+
+Sau đăng nhập hoặc đặt mật khẩu, web mở Tổng quan. Chọn một ca để vào đúng sổ, hoặc chọn Ca học để xem đầy đủ lịch. Lịch trong ngày tính theo Asia/Ho_Chi_Minh. Nút Làm mới đọc lại dữ liệu và phạm vi tài khoản.
+
+| Vai trò | Nội dung |
+| --- | --- |
+| Quản trị viên | Số hồ sơ sinh viên, số giảng viên đang hoạt động, số lớp, lịch hôm nay và chuyên cần toàn hệ thống |
+| Giảng viên | Lớp phụ trách, lịch dạy, số sinh viên có bản ghi, tổng lượt vắng và tối đa 5 sinh viên vắng nhiều nhất trong các lớp được phân công |
+| Sinh viên | Số lớp ghi danh, lịch học, lượt trễ, lượt vắng và nhắc kiểm tra lịch sử khi có lượt vắng của chính mình |
+
+Chuyên cần dùng mọi bản ghi trong phạm vi được đọc, cùng công thức với Mục 8. Biểu đồ theo lớp hiển thị tối đa 6 lớp có nhiều bản ghi nhất. Bảng vắng chỉ hiện các trường hợp có lượt vắng. Đây là nhắc nhở, chưa áp dụng ngưỡng cảnh báo học vụ. Không hiển thị phần trăm khi chưa có bản ghi.
+
+Dùng npm test để kiểm tra giao diện mẫu và npm run test:auth với Edge, Docker để kiểm tra các vai trò. Dữ liệu tổng hợp phía trình duyệt, cần đo tải khi lịch sử lớn.

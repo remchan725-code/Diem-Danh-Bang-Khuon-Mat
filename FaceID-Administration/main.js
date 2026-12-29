@@ -40,7 +40,7 @@ async function startAuth(){
  try{
  await read(db.auth.updateUser({password:first.value}))
  notice('Đã lưu mật khẩu.')
- await refresh()
+ await refresh(undefined,true)
  }catch{notice('Không lưu được mật khẩu. Kiểm tra mật khẩu hoặc yêu cầu liên kết mới.')}
  finally{submit.disabled=false}
  }
@@ -66,12 +66,12 @@ function login(){
  button.disabled=true
  try{
  user=(await read(db.auth.signInWithPassword({email:email.value,password:password.value}))).user
- await refresh()
+ await refresh(undefined,true)
  }catch{notice('Không thể đăng nhập. Kiểm tra tài khoản và kết nối.')}
  finally{button.disabled=false}
  }
 }
-async function refresh(id){
+async function refresh(id,home=false){
  main.innerHTML='<p>Đang tải dữ liệu…</p>'
  try{
  profile=await load(user)
@@ -82,8 +82,8 @@ async function refresh(id){
  }
  if(!demo)profile.sessions.sort((a,b)=>b.ngay.localeCompare(a.ngay)||a.gio_bat_dau.localeCompare(b.gio_bat_dau))
  session=profile.sessions.find(s=>s.id===id)??(profile.student?null:profile.sessions[0])
- rows=session&&!profile.student?await records(session.id):[]
- render()
+ rows=!home&&session&&!profile.student?await records(session.id):[]
+ render(home)
  }catch{
  main.innerHTML='<p>Không tải được dữ liệu. Kiểm tra quyền truy cập và cấu hình cơ sở dữ liệu.</p><button>Tải lại</button>'
  $('button').onclick=()=>location.reload()
@@ -94,6 +94,7 @@ const name=r=>r.sinhvien?.ho_ten||'Sinh viên #'+r.sinh_vien_id
 import {students} from './students'
 import {teachers} from './teachers'
 import {accounts} from './accounts'
+import {dashboard} from './dashboard'
 import {reports} from './reports'
 import {audit} from './audit'
 import {classroom} from './classroom'
@@ -109,7 +110,7 @@ function staffBook(){
  <div class="panel"><section><h2>Danh sách điểm danh</h2><label class="search">${icon('search')}<input type="search" placeholder="Tìm tên hoặc mã sinh viên" aria-label="Tìm sinh viên"></label></section>
  <div class="scroll"><table><thead><tr><th>Sinh viên</th><th>Mã sinh viên</th><th>Đầu giờ</th><th>Cuối giờ</th><th>Trạng thái</th><th></th></tr></thead><tbody></tbody></table></div></div>`:'<p>Chưa có ca học được phân công.</p>'}`
 }
-function render(){
+function render(home){
  const tabs={classroom:['Lớp học',classroom],schedule:['Ca học',schedule],students:['Sinh viên',students],teachers:['Giảng viên',teachers]}
  const visible=profile.student?['schedule']:['classroom','schedule','students']
  if(profile.admin){
@@ -125,10 +126,11 @@ function render(){
  filter=query=''
  main.innerHTML=`<header>${brand}<span>${demo?'Dữ liệu mẫu':profile.admin?'Quản trị viên':profile.student?'Sinh viên':'Giảng viên'}</span><b>${esc(profile.ho_ten)}</b>
  ${demo?'':'<button id="sync">Đồng bộ email</button><button id="logout">Đăng xuất</button>'}</header>
- <nav><button aria-pressed="true">${profile.student?'Điểm danh của tôi':'Sổ điểm danh'}</button>
+ <nav><button id="dashboard" aria-pressed="${home}">Tổng quan</button><button id="book" aria-pressed="${!home}">${profile.student?'Điểm danh của tôi':'Sổ điểm danh'}</button>
  ${visible.map(id=>`<button id="${id}">${tabs[id][0]}</button>`).join('')}</nav>
- <article>${profile.student?'':staffBook()}</article>`
- $('nav button').onclick=()=>refresh(profile.student?undefined:session?.id)
+ <article>${home||profile.student?'':staffBook()}</article>`
+ $('#dashboard').onclick=()=>refresh(undefined,true)
+ $('#book').onclick=()=>refresh(profile.student?undefined:session?.id)
  for(const id of visible){
   const show=tabs[id][1]
   $('#'+id).onclick=()=>{
@@ -137,7 +139,8 @@ function render(){
    show({esc,notice,dialog,userId:user?.id,student:profile.student,admin:profile.admin,move:profile.move,openBook:refresh})
   }
  }
- if(profile.student)personalBook()
+ if(home)dashboard({esc,userId:user?.id,student:profile.student,admin:profile.admin,openBook:refresh},profile)
+ else if(profile.student)personalBook()
  else $('#reload').onclick=()=>refresh(session?.id)
  if(!demo){
  $('#logout').onclick=logout
@@ -150,7 +153,7 @@ function render(){
  }
  }
  icons()
- if(profile.student||!session)return
+ if(home||profile.student||!session)return
  $('#sessions').onchange=e=>refresh(Number(e.target.value))
  if($('#move')){
   $('#move').disabled=!!locked(session)
@@ -223,7 +226,7 @@ function openForm(row){
  }finally{buttons.forEach(b=>b.disabled=false)}
  }
 }
-if(demo)refresh()
+if(demo)refresh(undefined,true)
 else if(db)startAuth()
 else main.textContent='Thiếu URL hoặc khóa công khai Supabase.'
 
