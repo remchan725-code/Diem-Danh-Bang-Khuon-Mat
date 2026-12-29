@@ -500,3 +500,58 @@ Tệp đo không ghi giờ bấm nút, người tham gia, khoảng cách, màn h
 - Tab Nhật ký cho quản trị viên và giảng viên. Quyền theo lớp đang phân công, lịch sử cá nhân, giải trình và đính chính tham chiếu ID gốc. Không sửa bản ghi cũ hay tự thay đổi dữ liệu nghiệp vụ. Giảng viên chỉ đính chính thao tác của mình theo hai công tắc hiện có. CSV theo bộ lọc, chỉ xuất lớp đang phụ trách với giảng viên.
 - QA Edge, Auth, PostgREST và PostgreSQL tạm kiểm tra bản gốc bất biến, hai loại bổ sung, CSV, chặn sinh viên, thu hồi phân công và tắt quyền ngay khi đang đăng nhập. Chưa ghi Cloud, chưa triển khai Vercel. Nạp audit_scope.sql sau admin_audit.sql khi triển khai.
 - Tiếp theo Mục 8, thống kê điểm danh và xuất báo cáo theo phạm vi từng vai trò.
+
+29/12/2026 – Triển khai SQL lên Supabase Cloud và kiểm tra web chung
+- Production https://diem-danh-bang-khuon-mat.vercel.app/ chạy main 7e030ba. Preview feature/audit-7-1 chạy 98003ff. Vercel dùng Vite tại FaceID-Administration. Không gộp các nhánh.
+- Supabase vvholtqyeyvvgcjyfsqq, migration 20261229102514 faceid_sessions_permissions_accounts_and_scoped_audit. Đã thử trong giao dịch hoàn tác, sau đó chạy session_admin.sql, teacher_permissions.sql, account_admin.sql, admin_audit.sql và audit_scope.sql từ 98003ff. Sáu RPC mới đều cấm anon. Hai trigger lịch hoạt động. Giữ nguyên 2 lớp, 2 sinh viên, 2 ghi danh, 0 ca, 0 phân công, 1 quản trị viên và 5 nhật ký.
+- Trang đăng nhập Vercel và Auth trả 200, giao diện 375 và 1366 px. Ẩn danh đọc sinh viên, ca và hai API nhật ký trả 401. Truy vấn Cloud chỉ đọc theo quyền quản trị cho đúng số lượng, hai API nhật ký cùng 5 dòng. Chưa đăng nhập tài khoản thật, chưa xác minh nhận email và điều hướng khôi phục thực tế.
+- Thử trên Edge với HTML/CSS/JS tải từ production chuyển toàn bộ API sang Docker tạm và chạy QA riêng trên mã 98003ff. Đạt các luồng đăng nhập, đặt mật khẩu, đồng bộ email, phân quyền, quản lý lớp/ghi danh, sinh viên, ca, sổ điểm danh, giảng viên, tài khoản và nhật ký. Mục 7.1 bao gồm giải trình, đính chính, CSV và thu hồi quyền, chỉ có giao diện trên nhánh tính năng. Không tạo tài khoản thử trên Cloud.
+- Không phát sinh cảnh báo bảo mật mới. Auth vẫn cho phép đăng ký công khai và chưa bật bảo vệ mật khẩu rò rỉ. Cần rà chính sách đăng ký, redirect URL cho tên miền mới và các cảnh báo Supabase trước khi sử dụng rộng rãi. Chưa đổi cấu hình Auth. Mục 8 tiếp theo là thống kê điểm danh theo vai trò.
+
+29/12/2026 – Đưa Mục 7.1 lên production
+- main đã cập nhật fast-forward từ 7e030ba lên 98003ff. Vercel READY dpl_H5TQicy4HQiqZgVgZrUhonRdgkdp. Trang https://diem-danh-bang-khuon-mat.vercel.app/ trả 200, index-DqrtMT1E.js có rpc_bao_cao_nhat_ky và rpc_bo_sung_nhat_ky. Dùng migration 20261229102514 hiện có. Chưa thử bằng phiên đăng nhập thật trên production.
+- Auth khi kiểm tra sau triển khai vẫn có disable_signup=false và mailer_autoconfirm=false. Cần vào Dashboard để tắt tự đăng ký, kiểm tra URL mời và khôi phục theo tên miền production, chính sách mật khẩu và kiểm thử email. Bảo vệ mật khẩu rò rỉ cần gói Pro trở lên.
+
+29/12/2026 – Hoàn thiện Supabase Auth trên production, cập nhật thay cho trạng thái chờ ở trên
+- Dự án vvholtqyeyvvgcjyfsqq đã tắt tự đăng ký. Giữ đăng nhập email và xác nhận email, xác nhận đổi email ở cả hai địa chỉ. Đăng nhập ẩn danh và liên kết thủ công đều tắt. Cấp tài khoản qua quản trị rồi liên kết hồ sơ và phân quyền trên web.
+- Tăng mật khẩu tối thiểu từ 6 lên 12 ký tự theo main.js. Bật Secure password change, yêu cầu xác thực lại khi đổi mật khẩu với phiên từ 24 giờ. Không đổi mật khẩu hiện có. Chặn mật khẩu rò rỉ yêu cầu Pro, dự án vẫn Free.
+- Thay Site URL http://localhost:3000 bằng https://diem-danh-bang-khuon-mat.vercel.app/ và thêm đúng URL này vào danh sách chuyển hướng, không wildcard. Đã tải lại Dashboard kiểm tra các giá trị đã lưu.
+- Production HTTP 200. API settings trả disable_signup=true, mailer_autoconfirm=false, email=true. POST signup trả 422 signup_disabled. auth.users sau thử có 1 tài khoản đã xác nhận, 0 ẩn danh, 0 tài khoản QA.
+- npm run test:auth trên main đạt với Docker tạm, có cho đăng ký và tự xác nhận để tạo dữ liệu thử. Đã kiểm tra đăng nhập, phân quyền ba vai trò, RLS, RPC, ca học và nhật ký. Chưa thử đăng nhập thật trên web, nhận thư mời/khôi phục, đổi mật khẩu trong phiên cũ hoặc kiểm tra từ chối mật khẩu ngắn trên Cloud. Tiếp theo thử các luồng này với tài khoản thử được phép trước Mục 8.
+
+29/12/2026 – Mục 8, thống kê và xuất báo cáo theo vai trò
+- Đã thêm tab Thống kê trên web chung tại main cục bộ. Dùng RLS hiện có, đọc lại quyền khi xuất. Không đổi SQL, Auth hay dữ liệu Cloud. Quản trị viên xem tất cả, giảng viên theo phân công, sinh viên chỉ xem chính mình.
+- Lọc lớp, ngày, tên hoặc mã sinh viên cho nhân sự. Tổng hợp theo lớp hoặc sinh viên. Chuyên cần tạm tính (có mặt + đi trễ) / tổng bản ghi, không tự quy vắng. CSV chi tiết và Excel hai trang xuất đủ dữ liệu đã lọc. Xem FaceID-Administration/README.md.
+- Build Vite với biến môi trường kiểm thử, npm test 1366/375 px và npm run test:auth trên Edge + Docker tạm đều đạt. Đã kiểm tra nội dung CSV và XLSX, phân quyền với sinh viên cùng lớp, mất phân công khi đang mở báo cáo, khoảng ngày đảo và lớp chưa có bản ghi.
+- Chưa push hoặc deploy. Tiếp theo xác nhận cách tính đi trễ, kiểm thử khối lượng dữ liệu lớn và chạy thử trên Vercel Preview trước khi đưa lên production. Các bước thử email Auth của phiên trước vẫn còn.
+
+29/12/2026 – Mục 8 trên Vercel Preview
+- Đã push riêng feature/attendance-reports-8, commit 8670fce. Vercel dpl_7XQv99rsNPX1nb45efV613tCR9hz READY tại https://diem-danh-bang-khuon-tmv2o4t8b-to-doi-vibe-code.vercel.app/. Production vẫn 98003ff. Nhật ký cục bộ chưa đưa lên Git.
+- Build lại với cấu hình công khai web hiện hành, cả ba tên tệp JS/CSS khớp log Preview. Thử bản build này bằng Edge với API chuyển sang Docker tạm. Lần đầu bị timeout khi chuyển từ đăng xuất sang khôi phục. Sau khi đợi trang đăng nhập hiện ra, QA ba vai trò gồm CSV, XLSX và thu hồi quyền đạt.
+- Supabase Cloud chỉ đọc. Auth 200, cấm tự đăng ký. REST ẩn danh trả 401 cho lớp, ca và lịch sử. SQL với vai trò authenticated và sub quản trị thấy 2 lớp, 0 ca, 0 bản ghi. Không có phân công, Cloud chỉ có một quản trị viên. Chưa kiểm tra người dùng thật trên trang Preview có Vercel Authentication. Không tạo liên kết chia sẻ hoặc thay đổi bảo vệ. Chờ kiểm tra đăng nhập trực tiếp trước khi quyết định phát hành.
+
+29/12/2026 – Kiểm thử Preview với tài khoản quản trị và sửa bộ lọc lớp
+- Trực tiếp trên 8670fce, quản trị đăng nhập được, tab Thống kê báo đúng 0 bản ghi, chuyên cần —, khóa CSV và Excel, chặn khoảng ngày ngược, đổi nhóm và xóa lọc hoạt động. Lớp học hiển thị 2 lớp nhưng bộ lọc thiếu cả hai do chưa có ca. Đã đối chiếu Supabase Cloud chỉ đọc theo lựa chọn của người dùng, 2 lớp, 0 ca, 0 bản ghi, 0 phân công, 1 hồ sơ hoạt động.
+- Sửa lấy danh sách lớp qua RLS thay vì suy ra từ ca học. Đã push 7c9272f trên feature/attendance-reports-8, Vercel READY https://diem-danh-bang-khuon-lkivpmt50-to-doi-vibe-code.vercel.app/ . Tên tệp build khớp bản kiểm thử index-BOAeizku.js. Production vẫn 98003ff.
+- Kiểm thử Edge 1366 và 375 px đạt. Bộ QA trên bản build với API Docker tạm đạt cả 3 vai trò, CSV, XLSX, mất quyền và lớp chưa có ca sau làm mới. Còn kiểm tra trực tiếp bộ lọc hai lớp trên URL mới. Không tạo dữ liệu thử trên Cloud.
+
+29/12/2026 – Mục 8 đã phát hành lên production
+- Preview 7c9272f, phiên quản trị thật và Supabase Cloud chỉ đọc. Lớp học và Thống kê cùng hiển thị CNTT-K19A, CNTT-K19B. Chọn từng lớp, làm mới giữ đúng lựa chọn, 4 chỉ số bằng 0, chuyên cần —, khóa Xuất CSV và Xuất Excel. Kiểm tra khoảng ngày ngược, tìm kiếm, đổi nhóm, xóa lọc và chiều rộng trang đạt. Không tạo dữ liệu Cloud. Xuất có dữ liệu và quyền ba vai trò đã thử với Docker tạm trên cùng bản build.
+- Fast-forward main từ 98003ff qua 8670fce đến 7c9272f. Vercel production dpl_8E22ZfMWguYD5oLsDmiE7uftYLBh READY. https://diem-danh-bang-khuon-mat.vercel.app/ trả HTTP 200. Edge 375 và 1366 px hiển thị đăng nhập và khôi phục, không tràn hoặc lỗi JS. index-BOAeizku.js, browser-BG_vmuWD.js, index-Of6GK0LU.css đều trả 200 và khớp từng byte với bản build đã kiểm thử.
+- Chưa đăng nhập lại trên production. Khi có dữ liệu thật và tài khoản theo vai trò, đối chiếu báo cáo với sổ điểm danh, thử xuất dữ liệu lớn và xác minh các luồng email còn mở. Nhật ký được giữ cục bộ.
+
+29/12/2026 – Mục 9, Dashboard theo vai trò trên main cục bộ sau 7c9272f
+- Trang Tổng quan mở sau đăng nhập hoặc đặt mật khẩu. Quản trị xem số hồ sơ, giảng viên hoạt động, lớp và chuyên cần toàn hệ thống. Giảng viên xem lịch dạy, lớp phụ trách và sinh viên vắng nhiều. Sinh viên xem lịch, số lần đi trễ và vắng cá nhân. Mở trực tiếp sổ theo ca, lịch và báo cáo. Lịch theo giờ Việt Nam.
+- Dùng lại RLS và thống kê Mục 8. Chuyên cần tính mọi bản ghi trong phạm vi, chưa có dữ liệu hiển thị —. Nhắc từ lần vắng đầu tiên, không kết luận điều kiện dự thi. Chưa có ngưỡng học vụ chính thức.
+- Build Vite với cấu hình thử đạt. npm test trên Edge 375 và 1366 px đạt. npm run test:auth với Docker tạm đạt cả 3 vai trò, mở ca từ trang tổng quan được kiểm tra trong npm test. Đã thử mất phân công, sinh viên cùng lớp, làm mới sau khi sửa vắng thành trễ và hồi quy Mục 8. Không ghi Supabase Cloud. Chưa push hoặc deploy.
+- Tiếp theo tạo nhánh Preview cho Mục 9, kiểm thử giao diện với dữ liệu Cloud chỉ đọc, đối chiếu số liệu với Thống kê. Đánh giá thời gian tải khi lịch sử lớn trước khi triển khai rộng.
+
+29/12/2026 – Mục 9 trên Vercel Preview
+- Nhánh feature/dashboard-9, commit 0ca9a40, Vercel dpl_8Me2QMjNmGijssvgKzy8PitHEHwn READY tại https://diem-danh-bang-khuon-9dlwjwxvw-to-doi-vibe-code.vercel.app/ . Production giữ 7c9272f. Tên JS và CSS trùng với bản build kiểm thử, gồm index-Duq_JLH0.js.
+- QA trên bản build cục bộ chuyển API sang Docker tạm. Đối chiếu tự động 7 lần giữa Tổng quan và Thống kê cho 3 vai trò khớp tổng số bản ghi, có mặt, trễ, vắng, chuyên cần. Bộ hồi quy và xuất tệp đạt.
+- SQL Supabase Cloud chỉ đọc theo vai trò dev_admin thấy 2 hồ sơ sinh viên, 0 giảng viên hoạt động, 2 lớp, 0 ca hôm nay, 0 ca toàn bộ, 0 bản ghi, không có tỷ lệ. Cần xác minh trực tiếp hai màn hình bằng phiên đăng nhập trên Preview mới. Không ghi dữ liệu Cloud.
+
+29/12/2026 – Mục 9 đã phát hành production
+- Preview 0ca9a40 đăng nhập quản trị thật. Đối chiếu SQL Supabase chỉ đọc theo vai trò dev_admin và Dashboard cho 2 hồ sơ sinh viên, 0 giảng viên hoạt động, 2 lớp, 0 ca hôm nay. Dashboard và Mục 8 khớp 0 bản ghi, 0 có mặt, 0 trễ, 0 vắng, chuyên cần —. Thử cả CNTT-K19A và CNTT-K19B, CSV và Excel khóa khi trống. Làm mới và mở nhanh Thống kê, Ca học, Sổ điểm danh đạt. Không tạo dữ liệu Cloud.
+- Fast-forward main 7c9272f lên 0ca9a40. Vercel dpl_3f8BBSQBhRgB1ek2qEp2yKdMADeb READY. https://diem-danh-bang-khuon-mat.vercel.app/ trả 200, Edge 375 và 1366 px hiển thị đăng nhập và khôi phục, không tràn hoặc lỗi JS. Cả ba tệp JS/CSS khớp từng byte với bản build kiểm thử, tệp chính index-Duq_JLH0.js.
+- Phiên đăng nhập thật trên Preview, chưa đăng nhập lại trên production. Dữ liệu có bản ghi và các vai trò giảng viên, sinh viên được thử bằng Docker tạm. Cần đối chiếu lại khi có dữ liệu thực và đo tải khi lịch sử lớn.
