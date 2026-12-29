@@ -37,7 +37,10 @@ async function fetchRows(ctx){
  }
  rows.sort((a,b)=>b.session.ngay.localeCompare(a.session.ngay)||
   b.session.gio_bat_dau.localeCompare(a.session.gio_bat_dau)||a.id-b.id)
- return {rows,classes:new Map((p.classes||p.sessions.map(s=>({id:s.lop_id,ten_lop:s.lophoc?.ten_lop}))).map(c=>[String(c.id),c.ten_lop]))}
+ // Classes without sessions are selectable too. Supabase RLS scopes the list.
+ const classes=demo?p.sessions.map(s=>({id:s.lop_id,ten_lop:s.lophoc?.ten_lop})):
+  p.classes??await pages('lophoc','id,ten_lop')
+ return {rows,classes:new Map(classes.map(c=>[String(c.id),c.ten_lop]))}
 }
 
 const detail=['Ngày','Giờ bắt đầu','Lớp học phần','Mã sinh viên','Họ tên','Đầu giờ','Cuối giờ','Trạng thái']
