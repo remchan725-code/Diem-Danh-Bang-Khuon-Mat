@@ -122,3 +122,32 @@ Build lại bằng npm run build sau khi kiểm tra cấu hình .env.local.
 Chỉ triển khai nội dung dist. Không đặt tệp môi trường hoặc khóa riêng trong dist.
 Khi dùng liên kết đặt mật khẩu, thêm https://faceid-admin.vercel.app/ vào
 Supabase Auth → URL Configuration → Redirect URLs. Giữ URL localhost nếu còn dùng.
+
+## Quyền chung của giảng viên
+
+Quản trị viên mở **Giảng viên → Quyền chung** để bật riêng quyền dời ca và
+điều chỉnh điểm danh. Hai quyền mặc định tắt và chỉ có hiệu lực trong lớp được phân công.
+Tải lại sổ để cập nhật nút thao tác. Máy chủ kiểm tra quyền mỗi lần ghi.
+Nếu có người lưu trước, đóng và mở lại hộp thoại để xem cấu hình mới.
+
+Với cơ sở dữ liệu đã có phần Ca học, chạy `FaceID-Database/teacher_permissions.sql`
+trong một giao dịch trước khi triển khai web. Migration tổng đã bao gồm tệp này.
+RPC ghi hành động `CAP_NHAT_QUYEN_GV` kèm cấu hình trước và sau khi thay đổi.
+
+## Quản lý tài khoản và liên kết sinh viên
+
+Chạy `FaceID-Database/account_admin.sql` trong giao dịch sau `session_admin.sql` trên nền quản trị đã có. Migration tổng đã bao gồm tệp này. Trước khi triển khai, kiểm tra chính sách đăng ký công khai, quyền RLS và cấu hình email mời trên môi trường đích.
+
+1. Quản trị viên kiểm tra hồ sơ trong tab Sinh viên, đối chiếu mã sinh viên và email với danh sách đã xác minh.
+2. Với người chưa có Auth, mời qua Supabase Authentication → Users và chờ xác nhận email. Với người đã có Auth, lấy UUID từ cùng dự án.
+3. Mở Tài khoản → Liên kết sinh viên hoặc chọn ngay dòng sinh viên chưa có hồ sơ. Nhập UUID và email, chọn đúng mã sinh viên và xác nhận.
+4. Kiểm tra mã trong danh sách, sau đó sinh viên đăng nhập web chung. Nếu đã liên kết nhầm, khóa tài khoản và rà nhật ký. Web chưa hỗ trợ chuyển liên kết.
+
+Thao tác liên kết tạo vai trò sinh_vien nếu chưa có dòng hệ thống. Không đổi vai trò hiện hữu.
+Khóa chỉ áp dụng trong ứng dụng, giữ nguyên tài khoản Auth và lịch sử. Sửa tên tài khoản không sửa họ tên trong hồ sơ sinh viên.
+
+## Nhật ký quản trị
+
+Chỉ quản trị viên đang hoạt động có thể mở **Nhật ký**. Tìm theo một phần email hiện tại hoặc lý do, kết hợp với lọc hành động. Bấm **Xem** để đọc UUID người thao tác, mã hành động, đối tượng và JSON thay đổi. Hệ thống giữ UUID trong nhật ký và tra cứu tên, email hiện tại. Dữ liệu trước và sau chỉ có nếu thao tác gốc đã lưu các trường đó.
+
+Trên nền quản trị đã có RLS, chạy `FaceID-Database/admin_audit.sql` trong một giao dịch trước khi cập nhật web. Migration tổng đã bao gồm tệp này. RPC đọc theo quyền người gọi, trả 20 dòng mỗi trang theo thời gian giảm dần, sau đó theo ID giảm dần. Vai trò web không được sửa trực tiếp bảng nhật ký.

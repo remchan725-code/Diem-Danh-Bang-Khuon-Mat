@@ -110,6 +110,7 @@ try{
  await page.click('nav button:first-child')
  await page.waitForSelector('#sessions')
  assert.equal(await page.locator('#teachers').count(),0)
+ assert.equal(await page.locator('#audit').count(),0)
  sql(`BEGIN;
  SELECT set_config('request.jwt.claims',json_build_object('sub',id)::text,true)
  FROM auth.users WHERE email='teacher@example.com';
@@ -325,6 +326,41 @@ try{
  assert.equal((await results.find(r=>!r.ok).json()).message,'room_overlap')
  assert.equal(sql("SELECT count(*) FROM cahoc WHERE lower(phong_hoc)='a303'"),'1')
  await page.click('#logout')
+ await login('admin',replacement)
+ await page.click('#teachers')
+ await page.click('#permissions')
+ const saveRights=page.locator('#teacherRights .primary')
+ const switchMove=page.locator('#teacherRights [name=move]')
+ const switchEdit=page.locator('#teacherRights [name=edit]')
+ assert.equal(await switchMove.isChecked(),false)
+ assert.equal(await switchEdit.isChecked(),false)
+ assert.equal(await saveRights.isDisabled(),true)
+ await switchMove.check()
+ const version=sql('select updated_at from cauhinhquyengiangvien')
+ await saveRights.click()
+ await page.waitForSelector('#teacherRights',{state:'hidden'})
+ assert.equal(sql("select updated_by from cauhinhquyengiangvien"),admin)
+ assert.equal(sql("select thong_tin_thay_doi->'after'->>'cho_phep_doi_ca' from nhatkyquantri where hanh_dong='CAP_NHAT_QUYEN_GV'"),'true')
+ await page.click('#permissions')
+ await page.waitForSelector('#teacherRights')
+ assert.equal(await switchMove.isChecked(),true)
+ assert.ok((await page.textContent('#lastChange')).includes(admin))
+ await switchEdit.check()
+ assert.equal(sql(`BEGIN; SET LOCAL "request.jwt.claims"='{"sub":"${admin}"}';
+ SELECT rpc_cap_nhat_quyen_giang_vien(false,true,updated_at) FROM cauhinhquyengiangvien; COMMIT;`),'t')
+ const conflict=page.waitForResponse(r=>r.url().endsWith('/rpc/rpc_cap_nhat_quyen_giang_vien'))
+ await saveRights.click()
+ assert.equal((await conflict).status(),409)
+ await page.getByText(/Quyền đã thay đổi/).waitFor()
+ await page.click('#teacherRights button[type=button]')
+ assert.equal(asUser(admin,'select rpc_cap_nhat_quyen_giang_vien(false,true,updated_at) from cauhinhquyengiangvien'),'f')
+ assert.equal(sql("select count(*) from nhatkyquantri where hanh_dong='CAP_NHAT_QUYEN_GV'"),'2')
+ await page.click('#logout')
+ await login('teacher')
+ assert.equal(await page.locator('#move').count(),0)
+ await page.selectOption('#sessions','1')
+ await page.waitForSelector('[data-id="1"]')
+ await page.click('#logout')
  const student=sql("select id from auth.users where email='student@example.com'")
  sql(`INSERT INTO nguoidunghethong(user_id,email,ho_ten,vai_tro)
   VALUES ('${student}','student@example.com','An','sinh_vien');
@@ -336,7 +372,103 @@ try{
  await page.click('.primary')
  await page.getByText(/chưa liên kết hồ sơ/).waitFor()
  await page.click('#logout')
- sql(`UPDATE sinhvien SET user_id='${student}' WHERE id=1`)
+ await login('admin',replacement)
+ await page.click('#accounts')
+ const studentRow=page.locator('#accountList .teacherRow').filter({hasText:'student@example.com'})
+ await studentRow.locator('[data-action=LIEN_KET_SV]').click()
+ await page.selectOption('[name=p_student_id]','1')
+ await page.check('#accountForm [type=checkbox]')
+ await page.fill('[name=p_email]','wrong@example.com')
+ const invalidLink=page.waitForResponse(r=>r.url().endsWith('/rpc/rpc_quan_ly_tai_khoan'))
+ await page.click('#accountForm .primary')
+ assert.equal((await invalidLink).status(),422)
+ await page.locator('#accountForm small').filter({hasText:'UUID'}).waitFor()
+ assert.equal(sql('select count(user_id) from sinhvien where id=1'),'0')
+ await page.fill('[name=p_email]','student@example.com')
+ await page.click('#accountForm .primary')
+ await studentRow.getByText('SV1',{exact:true}).waitFor()
+ for(const action of ['KHOA_TK','MO_TK','SUA_TEN_TK']){
+  await studentRow.locator('[data-action='+action+']').click()
+  if(action==='SUA_TEN_TK')await page.fill('[name=p_name]','An QA')
+  await page.click('#accountForm .primary')
+  await studentRow.getByText(({KHOA_TK:'Đã khóa',MO_TK:'Hoạt động',SUA_TEN_TK:'An QA'})[action],{exact:true}).waitFor()
+ }
+ const signup=await fetch(authUrl+'/signup',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({email:'peer@example.com',password})})
+ assert.equal(signup.status,200)
+ const peer=sql("select id from auth.users where email='peer@example.com'")
+ const peerId=sql("select id from sinhvien where ma_sv='PEER'")
+ await page.setViewportSize({width:375,height:800})
+ await page.click('#linkStudent')
+ await page.fill('[name=p_user_id]',peer)
+ await page.fill('[name=p_email]','peer@example.com')
+ await page.selectOption('[name=p_student_id]',peerId)
+ await page.check('#accountForm [type=checkbox]')
+ await page.click('#accountForm .primary')
+ await page.getByText('peer@example.com',{exact:true}).waitFor()
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
+ assert.equal(sql("select count(*) from nhatkyquantri where hanh_dong='LIEN_KET_SV'"),'2')
+ assert.equal(asUser(peer,'select ma_sv from v_sinh_vien_an_toan'),'PEER')
+ // The audit tab is read-only, including for administrators.
+ const auditCount=sql('select count(*) from nhatkyquantri')
+ assert.equal(asUser(admin,"select has_table_privilege('nhatkyquantri','INSERT,UPDATE,DELETE,TRUNCATE')"),'f')
+ for(const actor of [student,uid]){
+  assert.equal(asUser(actor,'select count(*) from nhatkyquantri'),'0')
+  asUser(actor,`DO $$ BEGIN
+    PERFORM rpc_nhat_ky_quan_tri();
+    RAISE EXCEPTION 'Unauthorized audit access';
+   EXCEPTION WHEN insufficient_privilege THEN NULL; END $$`)
+ }
+ await page.click('#audit')
+ const auditRows=page.locator('.audit tbody tr')
+ await auditRows.nth(19).waitFor()
+ assert.equal(await auditRows.count(),20)
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
+ await page.click('#next')
+ await page.locator('.audit footer b').filter({hasText:'Trang 2/'}).waitFor()
+ await page.click('#prev')
+ await auditRows.nth(19).waitFor()
+ await page.fill('#auditFilters input','TEACHER@EXAMPLE.COM')
+ await page.getByText('QA teacher',{exact:true}).waitFor()
+ assert.equal(await auditRows.count(),1)
+ await page.selectOption('#auditFilters select','DOI_CA_HOC')
+ await page.getByText('Không có bản ghi phù hợp.',{exact:true}).waitFor()
+ await page.fill('#auditFilters input','qa admin')
+ await page.getByText('QA admin',{exact:true}).waitFor()
+ await auditRows.locator('button').click()
+ assert.match(await page.textContent('#auditDetail pre'),/truoc/)
+ assert.ok((await page.textContent('#auditDetail')).includes(admin))
+ await page.click('#auditDetail button')
+ await page.setViewportSize({width:1366,height:800})
+ await page.click('#auditClear')
+ await auditRows.nth(19).waitFor()
+ assert.equal(await page.locator('#auditFilters select').inputValue(),'')
+ assert.equal(sql('select count(*) from nhatkyquantri'),auditCount)
+ asUser(admin,`DO $$ BEGIN
+   PERFORM rpc_quan_ly_tai_khoan('LIEN_KET_SV','${uid}',2,'second@example.com');
+   RAISE EXCEPTION 'Teacher linked as student';
+ EXCEPTION WHEN SQLSTATE 'PT409' THEN NULL; END $$`)
+ asUser(admin,`DO $$ BEGIN
+   PERFORM rpc_quan_ly_tai_khoan('LIEN_KET_SV','${student}',2,'student@example.com');
+   RAISE EXCEPTION 'Duplicate link accepted';
+ EXCEPTION WHEN unique_violation THEN NULL; END $$`)
+ for(const actor of [student,uid,admin]){
+  asUser(actor,`DO $$ BEGIN
+    PERFORM rpc_quan_ly_tai_khoan('KHOA_TK','${admin}');
+    RAISE EXCEPTION 'Unauthorized account change';
+   EXCEPTION WHEN insufficient_privilege THEN NULL; END $$`)
+ }
+ await page.click('#logout')
+ for(const actor of [student,uid,admin]){
+  asUser(actor,`DO $$ BEGIN
+    UPDATE cauhinhquyengiangvien SET cho_phep_doi_ca=true;
+    RAISE EXCEPTION 'Direct settings update allowed';
+   EXCEPTION WHEN insufficient_privilege THEN NULL; END $$`)
+  if(actor!==admin)asUser(actor,`DO $$ BEGIN
+    PERFORM rpc_cap_nhat_quyen_giang_vien(true,true,'${version}');
+    RAISE EXCEPTION 'Non-admin changed permissions';
+   EXCEPTION WHEN insufficient_privilege THEN NULL; END $$`)
+ }
  assert.equal(asUser(student,'SELECT ma_sv FROM v_sinh_vien_an_toan'),'SV1')
  assert.equal(asUser(student,'SELECT sinh_vien_id FROM lichsudiemdanh'),'1')
  assert.equal(asUser(student,'SELECT count(*) FROM cahoc WHERE lop_id=2'),'0')
@@ -346,6 +478,8 @@ try{
  EXCEPTION WHEN insufficient_privilege THEN NULL; END $$`)
  await page.setViewportSize({width:375,height:800})
  await login('student')
+ assert.equal(await page.locator('#accounts').count(),0)
+ assert.equal(await page.locator('#audit').count(),0)
  assert.equal(await page.locator('header span').textContent(),'Sinh viên')
  assert.equal(await page.locator('nav button').count(),2)
  assert.equal(await page.locator('#myStats em').first().textContent(),'1')

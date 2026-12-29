@@ -28,7 +28,7 @@ export async function teachers(ctx,term=''){
  const assigned=new Map(people.map(t=>[t.user_id,new Set()]))
  for(const link of links)assigned.get(link.giang_vien_id)?.add(link.lop_id)
  const names=new Map(classes.map(c=>[c.id,c.ten_lop]))
- root.innerHTML=`<section><h1>Giảng viên</h1><button class="primary" id="linkTeacher">Liên kết giảng viên</button></section>
+ root.innerHTML=`<section><h1>Giảng viên</h1><button id="permissions">Quyền chung</button><button class="primary" id="linkTeacher">Liên kết giảng viên</button></section>
  <div class="panel"><section><input type="search" aria-label="Tìm giảng viên" placeholder="Tìm tên, email hoặc lớp"><b></b></section>
  <div class="teacherList"></div></div>`
  const button=(action,i,extra='')=>`<button data-op="${action}" data-index="${i}" ${extra}>${titles[action]}</button>`
@@ -54,6 +54,7 @@ export async function teachers(ctx,term=''){
  $('input').value=term
  $('input').oninput=draw
  $('#linkTeacher').onclick=()=>open('THEM_GV')
+ $('#permissions').onclick=()=>openPermissions(ctx,root)
  $('.teacherList').onclick=e=>{
   const {op,index}=e.target.dataset
   if(op)open(op,people[index])
@@ -95,4 +96,56 @@ export async function teachers(ctx,term=''){
   }
   dialog.showModal()
  }
+}
+
+async function openPermissions({dialog,notice},root){
+ const trigger=root.querySelector('#permissions')
+ trigger.disabled=true
+ let current
+ try{
+  current=await read(db.from('cauhinhquyengiangvien')
+   .select('cho_phep_doi_ca,cho_phep_chinh_sua_diem_danh,updated_at,updated_by').eq('id',1).single())
+ }catch{
+  notice('Không tải được quyền giảng viên. Vui lòng thử lại.')
+  return
+ }finally{trigger.disabled=false}
+ if(!root.isConnected||dialog.open)return
+ dialog.innerHTML=`<form id="teacherRights"><h2>Quyền giảng viên</h2>
+ <div>Áp dụng cho tất cả giảng viên trong các lớp được phân công. Tắt cả hai quyền để chỉ cho phép xem.</div>
+ <label>Dời ca học tương lai<input type="checkbox" role="switch" name="move"></label>
+ <label>Điều chỉnh điểm danh<input type="checkbox" role="switch" name="edit"></label>
+ <div id="lastChange"></div><small role="alert"></small>
+ <section><button type="button">Hủy</button><button class="primary" disabled>Lưu quyền</button></section></form>`
+ const form=dialog.querySelector('form')
+ const {move,edit}=form.elements
+ const save=form.querySelector('.primary')
+ move.checked=current.cho_phep_doi_ca
+ edit.checked=current.cho_phep_chinh_sua_diem_danh
+ const when=new Date(current.updated_at).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'})
+ form.querySelector('#lastChange').textContent=current.updated_by?
+  'Cập nhật lúc '+when+' (giờ Việt Nam) bởi tài khoản '+current.updated_by:'Cấu hình ban đầu · '+when+' (giờ Việt Nam)'
+ form.onchange=()=>{save.disabled=move.checked===current.cho_phep_doi_ca&&edit.checked===current.cho_phep_chinh_sua_diem_danh}
+ form.querySelector('button').onclick=()=>dialog.close()
+ dialog.oncancel=e=>{if(move.disabled)e.preventDefault()}
+ form.onsubmit=async e=>{
+  e.preventDefault()
+  if(save.disabled)return
+  for(const control of form.elements)control.disabled=true
+  try{
+   const changed=await read(db.rpc('rpc_cap_nhat_quyen_giang_vien',{
+    p_move:move.checked,p_edit:edit.checked,p_version:current.updated_at
+   }))
+   if(typeof changed!=='boolean')throw Error()
+   dialog.close()
+   notice(changed?'Đã cập nhật quyền giảng viên':'Quyền không thay đổi')
+  }catch(err){
+   form.querySelector('small').textContent=err.code==='PT409'?'Quyền đã thay đổi. Mở lại để xem cấu hình mới.':
+    err.code==='42501'?'Bạn không có quyền thực hiện.':'Chưa xác minh được kết quả. Mở lại để kiểm tra.'
+   const close=form.querySelector('button')
+   close.disabled=false
+   close.textContent='Đóng'
+   dialog.oncancel=null
+  }
+ }
+ dialog.showModal()
 }

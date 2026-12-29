@@ -108,6 +108,34 @@ nav button{white-space:nowrap}
 .directory td{white-space:normal;overflow-wrap:anywhere}
 dialog{overflow-wrap:anywhere;max-height:92dvh}
 dialog form,dialog label{min-width:0}
+#teacherRights label{display:flex;align-items:center;justify-content:space-between;font-weight:bold}
+#teacherRights input{appearance:none;cursor:pointer;flex:none;width:44px;height:26px;padding:3px;border-radius:16px;background:#657688}
+#teacherRights input:before{content:'';display:block;width:18px;height:18px;border-radius:50%;background:white}
+#teacherRights input:checked{background:#076f64}
+#teacherRights input:checked:before{transform:translateX(18px)}
+#teacherRights div{line-height:1.5;color:#526578}
+#teacherRights small:empty{display:none}
+.audit p,.audit footer{color:#526578}
+.audit form,.audit footer{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:16px}
+.audit input{flex:1 1 260px}
+.audit select{max-width:100%}
+.audit footer{border-top:1px solid #ebeff3}
+.audit footer b{margin-right:auto}
+.audit table{white-space:normal;overflow-wrap:anywhere;line-height:1.55}
+.audit td,.audit th{padding:14px}
+.audit td button{color:#076f64;background:#e4f6f3}
+dialog:has(#auditDetail){width:min(92%,620px)}
+#auditDetail pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;background:#f4f6f9;padding:14px;border-radius:8px}
+@media(max-width:850px){
+ .audit thead{display:none}
+ .audit tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;padding:14px;border-top:1px solid #ebeff3}
+ .audit tr td{grid-column:1;grid-row:auto;padding:0;display:block;border:0;white-space:normal}
+ .audit td:nth-child(3):before{content:none}
+ .audit td:last-child{grid-column:2;grid-row:1/3}
+ .audit td:nth-child(4):before{content:'Đối tượng · '}
+ .audit td:nth-child(5):before{content:'Lý do · '}
+ .audit footer b{width:100%}
+}
 @media(max-width:600px){
 .directory h1{width:100%}
 .directory td:nth-child(3):before{content:'Lớp '}
@@ -118,6 +146,11 @@ dialog form,dialog label{min-width:0}
 }
 .teacherRow{display:grid;grid-template-columns:1.4fr 1fr 2fr;gap:16px;align-items:center;padding:18px 24px;border-top:1px solid #dce3ea;overflow-wrap:anywhere;line-height:1.8}
 .teacherRow span{margin-left:8px}
+.accounts details{margin-bottom:18px;line-height:1.65}
+.accounts summary{cursor:pointer;font-weight:bold;color:#076f64}
+.accounts .teacherRow>div:last-child,.accounts .panel section{display:flex;flex-wrap:wrap;gap:8px}
+#accountForm label:has([type=checkbox]){display:flex;align-items:flex-start;line-height:1.5}
+#accountForm input[type=checkbox]{flex:none;width:18px;height:18px;accent-color:#076f64}
 .actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px}
 .actions button{padding:9px}
 [data-op=KHOA_GV],[data-op=THU_HOI]{color:#a62940}

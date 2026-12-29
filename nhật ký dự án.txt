@@ -475,3 +475,22 @@ Tệp đo không ghi giờ bấm nút, người tham gia, khoảng cách, màn h
   - Chạy thực tế `.\.venv\Scripts\python.exe tools/pad_calibration.py --report` trên 4 lượt hiện có trong `face-lab/pad_trials.jsonl`: in đủ 3 phần dễ đọc và xuất `face-lab/pad_thresholds.csv`.
   - `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"`: **74 đạt, 0 lỗi, 2 bỏ qua** (`test_two_classes`, `test_pad_one_to_many` cần Postgres QA local) trong `1.654s`. Không ghi Supabase Cloud.
 - Rủi ro còn lại & bước tiếp theo: Tiếp tục thu mẫu đối chứng đủ 4 nhóm (`live`, `screen`, `replay`, `print`) và chọn rõ điều kiện ánh sáng (`Đủ sáng`/`Thiếu sáng`/`Ngược sáng`) trước mỗi lượt.
+
+29/12/2026 – Đồng bộ Git và quyền chung của giảng viên (Mục 5)
+- Fetch origin phát hiện 5 commit mới, cập nhật main bằng fast-forward từ fba232c lên 96ae963. Hai nhóm kiểm thử PAD và camera bất đồng bộ đạt 14/14, không mở camera thật.
+- Web chung → Giảng viên → Quyền chung. Chỉ quản trị viên được đổi hai quyền dời ca tương lai và sửa điểm danh. Hiển thị UUID người cập nhật và giờ Việt Nam. Quyền áp dụng toàn bộ giảng viên trong phạm vi lớp được phân công.
+- teacher_permissions.sql chặn cập nhật bảng trực tiếp, khóa dòng cấu hình và so updated_at. RPC ghi CAP_NHAT_QUYEN_GV vào NhatKyQuanTri cùng dữ liệu trước/sau. Không ghi thêm khi giữ nguyên. Xung đột trả HTTP 409, đóng và mở lại để xem bản mới.
+- Build và smoke Edge 375/1366 đạt. QA Auth, PostgREST, PostgreSQL tạm đạt sau khi sửa bài kiểm thử chờ hộp thoại và chọn đúng ca có bản ghi. Một lần Node thoát bất thường, đã dọn nhóm Docker tạm. Không ghi Cloud hoặc triển khai Vercel.
+- Tiếp theo Mục 6, liên kết tài khoản Auth đã xác nhận với hồ sơ sinh viên trên web chung. Khi được phép triển khai, rà quyền trên đích và chạy teacher_permissions.sql sau session_admin.sql trước khi cập nhật web.
+
+29/12/2026 – Mục 6, quản lý tài khoản trên web chung
+- Tab Tài khoản chỉ dành cho dev_admin. Xem ba vai trò, tìm theo mã SV, tên, email, UUID hoặc vai trò, sửa tên tài khoản, khóa và mở khóa. Không cho tự sửa hoặc tự khóa. Tên hồ sơ sinh viên độc lập.
+- accounts.js và account_admin.sql hỗ trợ tài khoản Auth đã xác nhận chưa có vai trò hoặc đã là sinh viên hoạt động chưa có hồ sơ. Đối chiếu UUID, email và mã SV trước khi xác nhận. Ghi NguoiDungHeThong, SinhVien.user_id và NhatKyQuanTri cùng giao dịch. Không ghi đè liên kết, không tự cấp quyền quản trị. Hướng dẫn mời tài khoản trong README.
+- Build, Edge 375/1366 và QA Auth + PostgREST + PostgreSQL cục bộ đạt. Kiểm tra email sai (422), trùng liên kết, sai vai trò, tự khóa, hai sinh viên cùng lớp chỉ xem dữ liệu riêng. Một lượt QA thoát sớm, đã dọn ba container tạm và chạy lại đạt.
+- Chưa ghi Cloud, chưa triển khai Vercel. Khi được phép, rà đăng ký công khai, RLS và chạy account_admin.sql sau phần Ca học, cùng các migration còn chờ. Tiếp theo Mục 7, hiển thị NhatKyQuanTri cho quản trị viên.
+
+29/12/2026 – Mục 7, Nhật ký quản trị
+- Web chung, tab Nhật ký chỉ cho dev_admin đang hoạt động. Lọc hành động, tìm theo email hoặc lý do, xóa bộ lọc, làm mới và phân trang 20 dòng. Xem giờ Việt Nam, người thực hiện, đối tượng, lý do và JSON gốc. Tên và email lấy từ tài khoản hiện tại, UUID dùng để đối chiếu.
+- FaceID-Database/admin_audit.sql thêm RPC rpc_nhat_ky_quan_tri dùng quyền người gọi và RLS, chặn ghi bảng trực tiếp từ web. Migration tổng đã bao gồm. Chưa ghi Supabase Cloud hoặc triển khai Vercel.
+- Build và smoke Edge 375/1366 đạt. QA Auth, PostgREST và PostgreSQL tạm đạt cho chuyển trang, lọc kết hợp, tìm không phân biệt hoa thường, xem JSON, kiểm tra số dòng không thay đổi và chặn giảng viên, sinh viên ở cả giao diện, truy vấn bảng và RPC.
+- Tiếp theo Mục 8, thống kê và xuất CSV/Excel theo phạm vi từng vai trò. Khi được phép triển khai, rà RLS và chạy admin_audit.sql cùng các thay đổi SQL đang chờ trước khi cập nhật web.

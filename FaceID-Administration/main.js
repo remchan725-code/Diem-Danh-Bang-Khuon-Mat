@@ -93,6 +93,8 @@ const time=t=>t?.slice(0,5)||'—'
 const name=r=>r.sinhvien?.ho_ten||'Sinh viên #'+r.sinh_vien_id
 import {students} from './students'
 import {teachers} from './teachers'
+import {accounts} from './accounts'
+import {audit} from './audit'
 import {classroom} from './classroom'
 import {schedule,editSession,locked} from './sessions'
 async function logout(){
@@ -109,7 +111,11 @@ function staffBook(){
 function render(){
  const tabs={classroom:['Lớp học',classroom],schedule:['Ca học',schedule],students:['Sinh viên',students],teachers:['Giảng viên',teachers]}
  const visible=profile.student?['schedule']:['classroom','schedule','students']
- if(profile.admin)visible.push('teachers')
+ if(profile.admin){
+  tabs.accounts=['Tài khoản',accounts]
+  tabs.audit=['Nhật ký',audit]
+  visible.push('teachers','accounts','audit')
+ }
  filter=query=''
  main.innerHTML=`<header>${brand}<span>${demo?'Dữ liệu mẫu':profile.admin?'Quản trị viên':profile.student?'Sinh viên':'Giảng viên'}</span><b>${esc(profile.ho_ten)}</b>
  ${demo?'':'<button id="sync">Đồng bộ email</button><button id="logout">Đăng xuất</button>'}</header>
@@ -122,7 +128,7 @@ function render(){
   $('#'+id).onclick=()=>{
    document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',b.id===id))
    $('article').replaceWith(document.createElement('article'))
-   show({esc,notice,dialog,student:profile.student,admin:profile.admin,move:profile.move,openBook:refresh})
+   show({esc,notice,dialog,userId:user?.id,student:profile.student,admin:profile.admin,move:profile.move,openBook:refresh})
   }
  }
  if(profile.student)personalBook()

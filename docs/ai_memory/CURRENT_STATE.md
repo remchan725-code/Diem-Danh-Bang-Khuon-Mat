@@ -50,7 +50,7 @@ Theo góp ý GVHD ngày 19/11/2026 (`docs/ke_hoach/sau_buoi_bao_cao_tien_do_2026
    - Thu thêm lượt **`print` (ảnh in giấy)** và lặp xen kẽ `live`/`print`/`screen`/`replay` trên webcam laptop/USB & DroidCam (nhiều người, nhiều ánh sáng; tách tập hiệu chỉnh và tập đánh giá theo thiết bị).
    - Thử toàn tuyến 1:N với camera và tài khoản giảng viên QA. Đối chiếu `diem_song` với kết quả AI Core, hàng chờ và lịch sử sau khi chốt.
 2. **Web Admin Pha 1 còn lại (checklist 27/12 trong `nhật ký dự án.txt`):**
-   - **Mục 3** đã có tab Ca học và kiểm tra lịch trên QA cục bộ. Cần áp dụng `session_admin.sql` trước khi triển khai giao diện. Tiếp theo **Mục 5** (`CauHinhQuyenGiangVien`), **Mục 6–8** (tài khoản sinh viên/admin, xem nhật ký, thống kê và xuất báo cáo).
+   - **Mục 3** đã có tab Ca học và kiểm tra lịch trên QA cục bộ. Cần áp dụng `session_admin.sql` trước khi triển khai giao diện. **Mục 5** đã kiểm thử cục bộ, cần chạy `teacher_permissions.sql` sau `session_admin.sql`. **Mục 6** đã có tab Tài khoản và liên kết sinh viên ở QA cục bộ, cần áp dụng account_admin.sql. **Mục 7** đã có tab Nhật ký chỉ đọc cho quản trị viên, đạt QA cục bộ, cần áp dụng admin_audit.sql. Tiếp theo Mục 8 (thống kê và xuất báo cáo).
    - **Mục 9** đã kiểm thử cục bộ ngày 29/12. Một web chung trong FaceID-Administration, một trang đăng nhập, hiện chức năng theo vai trò. Sinh viên cần liên kết SinhVien.user_id để xem lịch và điểm danh cá nhân. Chưa triển khai thay đổi này.
    - Kiểm tra `Redirect URLs` trong Supabase Dashboard cho `https://faceid-admin.vercel.app/` và rà cảnh báo Security Advisor trước khi nạp dữ liệu sinh trắc học thật.
 
