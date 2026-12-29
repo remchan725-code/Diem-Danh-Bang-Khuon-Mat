@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto'
 import {setTimeout as delay} from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import {resolve} from 'node:path'
+import {unzipSync,strFromU8} from 'fflate'
 import {chromium} from '@playwright/test'
 import {createServer} from 'vite'
 
@@ -91,8 +92,25 @@ try{
  await page.click('.primary')
  await page.waitForSelector(role==='student'?'#myStats':'#sessions')
  }
+ async function report(){
+  await page.click('#reports')
+  await page.waitForSelector('#reportBody table')
+ }
+ async function file(format){
+  const pending=page.waitForEvent('download')
+  await page.click('[data-export='+format+']')
+  const download=await pending
+  assert.ok(download.suggestedFilename().endsWith('.'+format))
+  const chunks=[]
+  for await(const chunk of await download.createReadStream())chunks.push(chunk)
+  return Buffer.concat(chunks)
+ }
  await page.goto(server.resolvedUrls.local[0])
  await login('teacher')
+ await report()
+ assert.equal(await page.locator('#reportClass option').count(),2)
+ const teacherCsv=(await file('csv')).toString()
+ assert.ok(teacherCsv.includes('SV1')&&!teacherCsv.includes('SV2')&&!teacherCsv.includes('QA2'))
  await page.click('#schedule')
  await page.waitForSelector('[data-session="1"]')
  assert.equal(await page.locator('[data-session]').count(),1)
@@ -157,6 +175,24 @@ try{
  await page.click('#logout')
  await login('admin',replacement)
  assert.equal(await page.locator('#sessions option').count(),2)
+ sql("INSERT INTO lichsudiemdanh(ca_hoc_id,sinh_vien_id,trang_thai) VALUES(2,2,'vang'); UPDATE sinhvien SET ho_ten='=QA' WHERE id=2")
+ await report()
+ assert.deepEqual(await page.locator('.reportStats b').allTextContents(),['2','0','1','1','50%'])
+ await page.selectOption('#reportGroup','student')
+ const workbook=unzipSync(await file('xlsx'))
+ const xml=Object.keys(workbook).filter(k=>k.endsWith('.xml')).map(k=>strFromU8(workbook[k])).join('')
+ assert.ok(xml.includes('Tổng hợp')&&xml.includes('Chi tiết')&&xml.includes('SV1')&&xml.includes('SV2')&&xml.includes('=QA')&&!xml.includes('<f>'))
+ await page.selectOption('#reportClass','2')
+ const adminCsv=(await file('csv')).toString()
+ assert.ok(adminCsv.includes("'=QA")&&!adminCsv.includes('SV1'))
+ await page.fill('#reportFrom','2030-01-02')
+ await page.fill('#reportTo','2030-01-01')
+ assert.ok(await page.locator('[data-export=csv]').isDisabled())
+ await page.click('#reportClear')
+ await page.fill('#reportQuery','sv1')
+ assert.equal(await page.locator('.reportStats b').last().textContent(),'100%')
+ sql("DELETE FROM lichsudiemdanh WHERE ca_hoc_id=2; UPDATE sinhvien SET ho_ten='Binh' WHERE id=2")
+ await page.click('nav button:first-child')
  await page.selectOption('#sessions','2')
  await page.click('#move')
  await page.fill('[name=gio_ket_thuc]','09:30')
@@ -515,7 +551,12 @@ try{
  assert.ok(output.includes("'=QA correction")&&!output.includes('LIEN_KET_SV'))
  sql('update cauhinhquyengiangvien set cho_phep_chinh_sua_diem_danh=false')
  denyAudit(teacher,`rpc_bo_sung_nhat_ky(${source},'DINH_CHINH','disabled')`)
+ await report()
  sql(`delete from phanconggiangvien where giang_vien_id='${teacher}'`)
+ await page.click('[data-export=csv]')
+ await page.getByText(/Không có bản ghi phù hợp/).waitFor()
+ assert.equal(await page.locator('#reportBody table').count(),0)
+ assert.ok(await page.locator('[data-export=csv]').isDisabled())
  denyAudit(teacher,`rpc_bo_sung_nhat_ky(${source},'GIAI_TRINH','revoked')`)
  assert.equal(asUser(teacher,"select rpc_bao_cao_nhat_ky(p_export=>true)->>'total'"),'0')
  assert.equal(asUser(teacher,"select rpc_bao_cao_nhat_ky(p_mine=>true)->>'total'"),'3')
@@ -532,8 +573,13 @@ try{
  assert.equal(await page.locator('#accounts').count(),0)
  assert.equal(await page.locator('#audit').count(),0)
  assert.equal(await page.locator('header span').textContent(),'Sinh viên')
- assert.equal(await page.locator('nav button').count(),2)
+ assert.equal(await page.locator('nav button').count(),3)
  assert.equal(await page.locator('#myStats em').first().textContent(),'1')
+ await report()
+ assert.equal(await page.locator('#reportQuery').count(),0)
+ assert.equal(await page.locator('.reportStats b').first().textContent(),'1')
+ const studentCsv=(await file('csv')).toString()
+ assert.ok(studentCsv.includes('SV1')&&!studentCsv.includes('PEER')&&!studentCsv.includes('SV2'))
  assert.equal(await page.locator('#students,#teachers,#move,#classroom,[data-id]').count(),0)
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
  await page.click('#schedule')

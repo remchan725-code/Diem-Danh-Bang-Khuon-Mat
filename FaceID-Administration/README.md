@@ -160,3 +160,13 @@ Chọn **Xem**, chọn loại bổ sung, nhập tối đa 2.000 ký tự và lư
 **Xuất CSV** lấy toàn bộ kết quả theo bộ lọc trong phạm vi cho phép, không chỉ trang hiện tại. Với giảng viên, máy chủ chỉ xuất các lớp còn phân công.
 
 Áp dụng `FaceID-Database/audit_scope.sql` trong giao dịch sau `admin_audit.sql` và các migration quản trị trước khi cập nhật web. Migration tổng đã bao gồm hai tệp. Giữ schema faceid_private ngoài API. Quyền đọc bảng gốc vẫn chỉ dành cho quản trị viên trên web.
+
+## Mục 8 – Thống kê điểm danh
+
+Chọn **Thống kê**, chọn lớp và khoảng ngày học (gồm cả hai đầu). Quản trị viên xem toàn hệ thống, giảng viên xem lớp được phân công. Cả hai có thể tìm theo tên hoặc mã sinh viên và nhóm theo lớp hoặc sinh viên. Sinh viên chỉ xem và xuất lịch sử cá nhân theo lớp.
+
+Mỗi bản ghi của một sinh viên trong một ca được tính một lần theo trạng thái hiện tại. Tỷ lệ chuyên cần = (có mặt + đi trễ) / tổng bản ghi, làm tròn đến một chữ số thập phân theo phần trăm. Tổng cộng tính trực tiếp từ các bản ghi. Ca thiếu bản ghi không tính vắng. Không có dữ liệu thì hiển thị dấu gạch và khóa xuất.
+
+CSV UTF-8 xuất chi tiết. Excel (.xlsx) có trang Tổng hợp và Chi tiết. Cả hai lấy toàn bộ kết quả đã lọc, kể cả các trang chưa xem. Khi xuất, web tải lại hồ sơ và dữ liệu theo RLS của phiên hiện tại. Nếu mất quyền xem lớp đã chọn, web hủy xuất. Tệp đã tải có thông tin sinh viên, cần giữ trong phạm vi người được phép.
+
+Chạy npm ci rồi npm test và npm run test:auth (cần Edge và Docker). QA dùng dữ liệu tạm. Chưa đo tải lớn vì thống kê hiện tổng hợp trong trình duyệt.

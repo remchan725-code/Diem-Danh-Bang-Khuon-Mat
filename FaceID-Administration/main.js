@@ -94,6 +94,7 @@ const name=r=>r.sinhvien?.ho_ten||'Sinh viên #'+r.sinh_vien_id
 import {students} from './students'
 import {teachers} from './teachers'
 import {accounts} from './accounts'
+import {reports} from './reports'
 import {audit} from './audit'
 import {classroom} from './classroom'
 import {schedule,editSession,locked} from './sessions'
@@ -119,6 +120,8 @@ function render(){
   tabs.audit=['Nhật ký',audit]
   visible.push('audit')
  }
+ tabs.reports=['Thống kê',reports]
+ visible.push('reports')
  filter=query=''
  main.innerHTML=`<header>${brand}<span>${demo?'Dữ liệu mẫu':profile.admin?'Quản trị viên':profile.student?'Sinh viên':'Giảng viên'}</span><b>${esc(profile.ho_ten)}</b>
  ${demo?'':'<button id="sync">Đồng bộ email</button><button id="logout">Đăng xuất</button>'}</header>

@@ -68,6 +68,13 @@ try{
  await page.click('dialog .primary')
  await page.selectOption('.directory select','2')
  assert.match(await page.locator('tbody').innerText(),/CNTT 02/)
+ await page.click('#reports')
+ await page.waitForSelector('.reportStats')
+ assert.equal(await page.locator('.reportStats b').first().textContent(),'18')
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+ await page.selectOption('#reportClass','3')
+ assert.equal(await page.locator('.reportStats b').last().textContent(),'—')
+ assert.ok(await page.locator('[data-export=xlsx]').isDisabled())
  console.log(width,'OK')
  }
 }finally{await browser?.close();await server.close()}

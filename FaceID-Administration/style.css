@@ -165,3 +165,25 @@ dialog:has(#auditDetail){width:min(92%,620px)}
 nav{width:96%}
 nav button{padding:12px 8px;flex:1}
 }
+
+nav{flex-wrap:wrap}
+.reports fieldset,.reportActions,.reports>section{display:flex;flex-wrap:wrap;align-items:end;gap:12px}
+.reports fieldset{margin:20px 0;padding:16px;min-width:0;background:white;border:1px solid #dce3ea;border-radius:12px}
+.reports label{display:grid;gap:6px;min-width:0;font-weight:600;color:#526578}
+.reports fieldset label{flex:1 1 155px}
+.reports input,.reports select{width:100%;font-weight:400}
+.reportActions label{margin-right:auto}
+.reportStats{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:10px}
+.reportStats .panel{padding:16px;color:#526578}
+.reportStats b{display:block;margin-top:8px;font-size:25px;color:#132d43}
+.reportStats .panel:last-child{background:#076f64;color:white}
+.reportStats .panel:last-child b{color:white}
+#reportBody .panel{margin-bottom:16px}
+.reports .scroll{max-height:480px}
+.reports thead{display:table-header-group}
+.reports th{position:sticky;top:0}
+.reports tr{display:table-row}
+.reports td{white-space:nowrap;padding:12px 16px;font-size:14px;border-top:1px solid #ebeff3}
+.reports td:nth-child(n):before{content:none}
+@media(max-width:600px){.reports h1{font-size:24px}.reportActions label{width:100%}.reportActions button{flex:1}}
+nav button{min-width:max-content}
