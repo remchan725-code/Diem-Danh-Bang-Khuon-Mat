@@ -1,0 +1,162 @@
+{
+  "planHash": "30c904e72628b87967b9342f063d92ba2f5d052231b39fb585c4e305721d0cbb",
+  "phase": "baseline",
+  "recordedAtUtc": "2026-12-29T05:48:55.9415036Z",
+  "retryCount": 0,
+  "resetBaseline": false,
+  "complete": true,
+  "result": {
+    "setupSucceeded": true,
+    "setupDurationMs": 14943,
+    "setupFailureOutput": null,
+    "assertions": [
+      {
+        "name": "dev-server-serves-home",
+        "kind": "http-probe",
+        "verificationMethod": "http-status",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": null,
+        "outputSample": "HTTP 200\n\u003C!doctype html\u003E\u003Chtml lang=\u0022vi\u0022\u003E\n\u003Cscript type=\u0022module\u0022 src=\u0022/@vite/client\u0022\u003E\u003C/script\u003E\n\u003Cmeta charset=\u0022utf-8\u0022\u003E\u003Cmeta name=\u0022viewport\u0022 content=\u0022width=device-width,initial-scale=1\u0022\u003E\u003Ctitle\u003EFaceID \u00B7 H\u1EC7 th\u1ED1ng \u0111i\u1EC3m danh\u003C/title\u003E\u003Clink rel=\u0022stylesheet\u0022 href=\u0022/style.css\u0022\u003E\u003Cbody\u003E\u003Cmain\u003E\u003C/main\u003E\u003Cdialog\u003E\u003C/dialog\u003E\u003Cdiv role=\u0022status\u0022 hidden\u003E\u003C/div\u003E\u003Cscript type=\u0022module\u0022 src=\u0022/main.js\u0022\u003E\u003C/script\u003E\u003C/body\u003E\u003C/html\u003E\n\n--- server output ---\nnpm warn Unknown env config \u0022scripts-prepend-node-path\u0022. This will error in a future major version of npm. See \u0060npm help npmrc\u0060 for supported config options.\r\nnpm notice run faceid-administration@1.0.0 dev\r\nnpm notice run vite --host 127.0.0.1 --port 5173 --strictPort\r\n\r\n  \u001B[32m\u001B[1mVITE\u001B[22m v8.4.6\u001B[39m  \u001B[2mready in \u001B[0m\u001B[1m243\u001B[22m\u001B[2m\u001B[0m ms\u001B[22m\r\n\r\n  \u001B[32m\u279C\u001B[39m  \u001B[1mLocal\u001B[22m:   \u001B[36mhttp://127.0.0.1:\u001B[1m5173\u001B[22m/\u001B[39m\r\n",
+        "durationMs": 1100
+      },
+      {
+        "name": "production-build",
+        "kind": "process",
+        "verificationMethod": "exit-code",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "npm warn Unknown env config \u0022scripts-prepend-node-path\u0022. This will error in a future major version of npm. See \u0060npm help npmrc\u0060 for supported config options.\r\nnpm notice run faceid-administration@1.0.0 build\r\nnpm notice run vite build\r\n\u001B[36mvite v8.4.6 \u001B[32mbuilding client environment for production...\u001B[36m\u001B[39m\r\ntransforming...\r\n\u2713 2276 modules transformed.\r\nrendering chunks...\r\ncomputing gzip size...\r\ndist/index.html                   0.40 kB \u2502 gzip:  0.29 kB\r\ndist/assets/index-CIri0qBw.css    8.26 kB \u2502 gzip:  2.57 kB\r\ndist/assets/index-aSB-3_Cz.js   271.68 kB \u2502 gzip: 73.56 kB\r\n\r\n\u001B[32m\u2713 built in 614ms\u001B[39m\r\n",
+        "durationMs": 1493
+      },
+      {
+        "name": "tests-pass",
+        "kind": "process",
+        "verificationMethod": "test-results",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "npm warn Unknown env config \u0022scripts-prepend-node-path\u0022. This will error in a future major version of npm. See \u0060npm help npmrc\u0060 for supported config options.\r\nnpm notice run faceid-administration@1.0.0 test\r\nnpm notice run node smoke.js\r\n1366 OK\r\n375 OK\r\n",
+        "durationMs": 5216,
+        "testResults": {
+          "testFramework": "unknown",
+          "runnerDetectedFrom": "none",
+          "testsTotal": 0,
+          "testsPassed": 0,
+          "testsFailed": 0,
+          "testsSkipped": 0,
+          "parseFailed": true
+        }
+      }
+    ],
+    "executions": [
+      {
+        "source": "setup[0]",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "args": [
+          "ci"
+        ],
+        "cwd": "C:\\CloneGitHub\\Diem-Danh-Bang-Khuon-Mat\\FaceID-Administration",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32",
+        "nodeExecutable": "C:\\Program Files\\nodejs\\node.EXE",
+        "nodeVersion": "v24.15.0",
+        "packageManager": "npm",
+        "packageManagerExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "packageManagerVersion": "12.2.3",
+        "cleanup": {
+          "RootProcessId": 3812,
+          "Completed": true,
+          "ProcessesObserved": 5,
+          "ProcessesTerminated": 0,
+          "Failure": null
+        }
+      },
+      {
+        "source": "dev-server-serves-home",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "args": [
+          "run",
+          "dev",
+          "--",
+          "--host",
+          "127.0.0.1",
+          "--port",
+          "5173",
+          "--strictPort"
+        ],
+        "cwd": "C:\\CloneGitHub\\Diem-Danh-Bang-Khuon-Mat\\FaceID-Administration",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32",
+        "nodeExecutable": "C:\\Program Files\\nodejs\\node.EXE",
+        "nodeVersion": "v24.15.0",
+        "packageManager": "npm",
+        "packageManagerExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "packageManagerVersion": "12.2.3",
+        "cleanup": {
+          "RootProcessId": 18404,
+          "Completed": true,
+          "ProcessesObserved": 7,
+          "ProcessesTerminated": 5,
+          "Failure": null
+        }
+      },
+      {
+        "source": "production-build",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "args": [
+          "run",
+          "build"
+        ],
+        "cwd": "C:\\CloneGitHub\\Diem-Danh-Bang-Khuon-Mat\\FaceID-Administration",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32",
+        "nodeExecutable": "C:\\Program Files\\nodejs\\node.EXE",
+        "nodeVersion": "v24.15.0",
+        "packageManager": "npm",
+        "packageManagerExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "packageManagerVersion": "12.2.3",
+        "cleanup": {
+          "RootProcessId": 27492,
+          "Completed": true,
+          "ProcessesObserved": 7,
+          "ProcessesTerminated": 1,
+          "Failure": null
+        }
+      },
+      {
+        "source": "tests-pass",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "args": [
+          "test"
+        ],
+        "cwd": "C:\\CloneGitHub\\Diem-Danh-Bang-Khuon-Mat\\FaceID-Administration",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32",
+        "nodeExecutable": "C:\\Program Files\\nodejs\\node.EXE",
+        "nodeVersion": "v24.15.0",
+        "packageManager": "npm",
+        "packageManagerExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "packageManagerVersion": "12.2.3",
+        "cleanup": {
+          "RootProcessId": 8020,
+          "Completed": true,
+          "ProcessesObserved": 18,
+          "ProcessesTerminated": 1,
+          "Failure": null
+        }
+      }
+    ]
+  }
+}
