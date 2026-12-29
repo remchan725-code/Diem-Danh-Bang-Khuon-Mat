@@ -148,6 +148,15 @@ Khóa chỉ áp dụng trong ứng dụng, giữ nguyên tài khoản Auth và l
 
 ## Nhật ký quản trị
 
-Chỉ quản trị viên đang hoạt động có thể mở **Nhật ký**. Tìm theo một phần email hiện tại hoặc lý do, kết hợp với lọc hành động. Bấm **Xem** để đọc UUID người thao tác, mã hành động, đối tượng và JSON thay đổi. Hệ thống giữ UUID trong nhật ký và tra cứu tên, email hiện tại. Dữ liệu trước và sau chỉ có nếu thao tác gốc đã lưu các trường đó.
+Mở **Nhật ký** để lọc theo lớp, hành động, email được phép xem, lý do hoặc **Thao tác của tôi**. Giờ hiển thị theo Việt Nam. Tên và email phản ánh tài khoản hiện tại. Mỗi trang có 20 bản ghi.
 
-Trên nền quản trị đã có RLS, chạy `FaceID-Database/admin_audit.sql` trong một giao dịch trước khi cập nhật web. Migration tổng đã bao gồm tệp này. RPC đọc theo quyền người gọi, trả 20 dòng mỗi trang theo thời gian giảm dần, sau đó theo ID giảm dần. Vai trò web không được sửa trực tiếp bảng nhật ký.
+- Quản trị viên xem toàn bộ, giải trình hoặc đính chính bản ghi gốc.
+- Giảng viên xem nghiệp vụ lớp, ghi danh, ca học và điểm danh thuộc lớp đang phụ trách. Chỉ hiển thị email và UUID người thao tác nếu là chính mình. Nhật ký tài khoản, phân quyền và sinh trắc học dành cho quản trị viên.
+- Giảng viên có thể giải trình trong lớp phụ trách. Đính chính chỉ dành cho chính thao tác dời ca hoặc điều chỉnh điểm danh của mình khi quyền tương ứng đang bật. Sau thu hồi phân công, lịch sử thao tác cá nhân vẫn xem được nhưng không được ghi hoặc xuất cho lớp cũ.
+- Sinh viên xem điểm danh cá nhân, không truy cập nhật ký.
+
+Chọn **Xem**, chọn loại bổ sung, nhập tối đa 2.000 ký tự và lưu. Không nhập thông tin nhạy cảm vào giải trình lớp. Mỗi bổ sung là dòng mới tham chiếu ID gốc. Mở lại bản gốc để xem các bổ sung. Muốn thay đổi dữ liệu nghiệp vụ phải thao tác tại chức năng tương ứng.
+
+**Xuất CSV** lấy toàn bộ kết quả theo bộ lọc trong phạm vi cho phép, không chỉ trang hiện tại. Với giảng viên, máy chủ chỉ xuất các lớp còn phân công.
+
+Áp dụng `FaceID-Database/audit_scope.sql` trong giao dịch sau `admin_audit.sql` và các migration quản trị trước khi cập nhật web. Migration tổng đã bao gồm hai tệp. Giữ schema faceid_private ngoài API. Quyền đọc bảng gốc vẫn chỉ dành cho quản trị viên trên web.

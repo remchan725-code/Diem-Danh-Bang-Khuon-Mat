@@ -119,6 +119,11 @@ dialog form,dialog label{min-width:0}
 .audit form,.audit footer{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:16px}
 .audit input{flex:1 1 260px}
 .audit select{max-width:100%}
+.audit form label{display:flex;align-items:center}
+.audit #mine{flex:none;accent-color:#076f64}
+#auditNote textarea{font:inherit;padding:10px;border:1px solid #cad6df;border-radius:8px;resize:vertical;min-width:0}
+#auditDetail .note{padding:12px;border-left:3px solid #076f64;background:#f0faf8;margin:12px 0}
+#auditDetail .note p{white-space:pre-wrap;margin-bottom:0}
 .audit footer{border-top:1px solid #ebeff3}
 .audit footer b{margin-right:auto}
 .audit table{white-space:normal;overflow-wrap:anywhere;line-height:1.55}

@@ -494,3 +494,9 @@ Tệp đo không ghi giờ bấm nút, người tham gia, khoảng cách, màn h
 - FaceID-Database/admin_audit.sql thêm RPC rpc_nhat_ky_quan_tri dùng quyền người gọi và RLS, chặn ghi bảng trực tiếp từ web. Migration tổng đã bao gồm. Chưa ghi Supabase Cloud hoặc triển khai Vercel.
 - Build và smoke Edge 375/1366 đạt. QA Auth, PostgREST và PostgreSQL tạm đạt cho chuyển trang, lọc kết hợp, tìm không phân biệt hoa thường, xem JSON, kiểm tra số dòng không thay đổi và chặn giảng viên, sinh viên ở cả giao diện, truy vấn bảng và RPC.
 - Tiếp theo Mục 8, thống kê và xuất CSV/Excel theo phạm vi từng vai trò. Khi được phép triển khai, rà RLS và chạy admin_audit.sql cùng các thay đổi SQL đang chờ trước khi cập nhật web.
+
+29/12/2026 – Mục 7.1, nhánh feature/audit-7-1 từ main 7e030ba
+- Tách thư mục làm việc khi tiến trình nâng cấp TypeScript tự đổi nhánh và stash giao diện. Không xóa stash. Khi tích hợp kiểm tra trùng audit_scope.sql và dòng nạp migration tại thư mục ban đầu.
+- Tab Nhật ký cho quản trị viên và giảng viên. Quyền theo lớp đang phân công, lịch sử cá nhân, giải trình và đính chính tham chiếu ID gốc. Không sửa bản ghi cũ hay tự thay đổi dữ liệu nghiệp vụ. Giảng viên chỉ đính chính thao tác của mình theo hai công tắc hiện có. CSV theo bộ lọc, chỉ xuất lớp đang phụ trách với giảng viên.
+- QA Edge, Auth, PostgREST và PostgreSQL tạm kiểm tra bản gốc bất biến, hai loại bổ sung, CSV, chặn sinh viên, thu hồi phân công và tắt quyền ngay khi đang đăng nhập. Chưa ghi Cloud, chưa triển khai Vercel. Nạp audit_scope.sql sau admin_audit.sql khi triển khai.
+- Tiếp theo Mục 8, thống kê điểm danh và xuất báo cáo theo phạm vi từng vai trò.

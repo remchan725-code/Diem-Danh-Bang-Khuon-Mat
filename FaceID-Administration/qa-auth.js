@@ -110,7 +110,7 @@ try{
  await page.click('nav button:first-child')
  await page.waitForSelector('#sessions')
  assert.equal(await page.locator('#teachers').count(),0)
- assert.equal(await page.locator('#audit').count(),0)
+ assert.equal(await page.locator('#audit').count(),1)
  sql(`BEGIN;
  SELECT set_config('request.jwt.claims',json_build_object('sub',id)::text,true)
  FROM auth.users WHERE email='teacher@example.com';
@@ -428,12 +428,12 @@ try{
  await page.locator('.audit footer b').filter({hasText:'Trang 2/'}).waitFor()
  await page.click('#prev')
  await auditRows.nth(19).waitFor()
- await page.fill('#auditFilters input','TEACHER@EXAMPLE.COM')
+ await page.fill('#auditFilters input[type=search]','TEACHER@EXAMPLE.COM')
  await page.getByText('QA teacher',{exact:true}).waitFor()
  assert.equal(await auditRows.count(),1)
  await page.selectOption('#auditFilters select','DOI_CA_HOC')
  await page.getByText('Không có bản ghi phù hợp.',{exact:true}).waitFor()
- await page.fill('#auditFilters input','qa admin')
+ await page.fill('#auditFilters input[type=search]','qa admin')
  await page.getByText('QA admin',{exact:true}).waitFor()
  await auditRows.locator('button').click()
  assert.match(await page.textContent('#auditDetail pre'),/truoc/)
@@ -442,7 +442,7 @@ try{
  await page.setViewportSize({width:1366,height:800})
  await page.click('#auditClear')
  await auditRows.nth(19).waitFor()
- assert.equal(await page.locator('#auditFilters select').inputValue(),'')
+ assert.equal(await page.locator('#auditFilters select').first().inputValue(),'')
  assert.equal(sql('select count(*) from nhatkyquantri'),auditCount)
  asUser(admin,`DO $$ BEGIN
    PERFORM rpc_quan_ly_tai_khoan('LIEN_KET_SV','${uid}',2,'second@example.com');
@@ -469,6 +469,57 @@ try{
     RAISE EXCEPTION 'Non-admin changed permissions';
    EXCEPTION WHEN insufficient_privilege THEN NULL; END $$`)
  }
+ const teacher=sql("select id from auth.users where email='teacher@example.com'")
+ const source=sql("select id from nhatkyquantri where ly_do='QA teacher'")
+ const original=()=>sql(`select to_jsonb(n) from nhatkyquantri n where id=${source}`)
+ const beforeNote=original()
+ const denyAudit=(user,expr)=>asUser(user,`DO $$ BEGIN
+  PERFORM ${expr};
+  RAISE EXCEPTION 'Unexpected audit access';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END $$`)
+ denyAudit(student,'rpc_bao_cao_nhat_ky()')
+ denyAudit(student,`rpc_bo_sung_nhat_ky(${source},'GIAI_TRINH','test')`)
+ assert.equal(asUser(teacher,"select rpc_bao_cao_nhat_ky('LIEN_KET_SV')->>'total'"),'0')
+ const forbidden=sql("select min(id) from nhatkyquantri where hanh_dong='LIEN_KET_SV'")
+ denyAudit(teacher,`rpc_bo_sung_nhat_ky(${forbidden},'GIAI_TRINH','test')`)
+ await login('teacher')
+ await page.click('#audit')
+ await page.getByText('QA teacher',{exact:true}).waitFor()
+ asUser(admin,`DO $$ BEGIN
+  PERFORM rpc_bo_sung_nhat_ky(${forbidden},'DINH_CHINH','QA admin correction');
+  IF NOT EXISTS (SELECT FROM nhatkyquantri WHERE doi_tuong='NhatKyQuanTri' AND doi_tuong_id='${forbidden}' AND ly_do='QA admin correction')
+    THEN RAISE EXCEPTION 'Missing admin correction'; END IF;
+ END $$`)
+ assert.equal(asUser(teacher,"select rpc_bao_cao_nhat_ky(p_class=>2)->>'total'"),'0')
+ assert.ok(Number(asUser(teacher,"select rpc_bao_cao_nhat_ky(p_class=>1)->>'total'"))>0)
+ assert.equal(asUser(teacher,"select rpc_bao_cao_nhat_ky(p_query=>'admin@example.com')->>'total'"),'0')
+ await page.check('#mine')
+ await page.getByText('QA teacher',{exact:true}).waitFor()
+ await auditRows.filter({hasText:'QA teacher'}).locator('button').click()
+ await page.selectOption('#auditNote select','DINH_CHINH')
+ await page.fill('#auditNote textarea','=QA correction')
+ await page.click('#auditNote button')
+ await page.getByText('=QA correction',{exact:true}).waitFor()
+ await auditRows.filter({hasText:'QA teacher'}).locator('button').click()
+ await page.locator('.note').filter({hasText:'=QA correction'}).waitFor()
+ await page.fill('#auditNote textarea','QA explanation')
+ await page.click('#auditNote button')
+ await page.getByText('QA explanation',{exact:true}).waitFor()
+ assert.equal(original(),beforeNote)
+ const downloaded=page.waitForEvent('download')
+ await page.click('#auditExport')
+ const csv=await (await downloaded).createReadStream()
+ let output=''
+ csv.setEncoding('utf8')
+ for await(const part of csv)output+=part
+ assert.ok(output.includes("'=QA correction")&&!output.includes('LIEN_KET_SV'))
+ sql('update cauhinhquyengiangvien set cho_phep_chinh_sua_diem_danh=false')
+ denyAudit(teacher,`rpc_bo_sung_nhat_ky(${source},'DINH_CHINH','disabled')`)
+ sql(`delete from phanconggiangvien where giang_vien_id='${teacher}'`)
+ denyAudit(teacher,`rpc_bo_sung_nhat_ky(${source},'GIAI_TRINH','revoked')`)
+ assert.equal(asUser(teacher,"select rpc_bao_cao_nhat_ky(p_export=>true)->>'total'"),'0')
+ assert.equal(asUser(teacher,"select rpc_bao_cao_nhat_ky(p_mine=>true)->>'total'"),'3')
+ await page.click('#logout')
  assert.equal(asUser(student,'SELECT ma_sv FROM v_sinh_vien_an_toan'),'SV1')
  assert.equal(asUser(student,'SELECT sinh_vien_id FROM lichsudiemdanh'),'1')
  assert.equal(asUser(student,'SELECT count(*) FROM cahoc WHERE lop_id=2'),'0')

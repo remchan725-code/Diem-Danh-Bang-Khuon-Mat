@@ -113,8 +113,11 @@ function render(){
  const visible=profile.student?['schedule']:['classroom','schedule','students']
  if(profile.admin){
   tabs.accounts=['Tài khoản',accounts]
+  visible.push('teachers','accounts')
+ }
+ if(!profile.student){
   tabs.audit=['Nhật ký',audit]
-  visible.push('teachers','accounts','audit')
+  visible.push('audit')
  }
  filter=query=''
  main.innerHTML=`<header>${brand}<span>${demo?'Dữ liệu mẫu':profile.admin?'Quản trị viên':profile.student?'Sinh viên':'Giảng viên'}</span><b>${esc(profile.ho_ten)}</b>

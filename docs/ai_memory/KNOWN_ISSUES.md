@@ -17,7 +17,7 @@
 
 3. **[Web Admin — Các mục Pha 1 & Pha 2 còn lại (tiến độ QA cục bộ)]** Theo checklist 27/12 trong `nhật ký dự án.txt`:
    - *Pha 1 còn lại:* Mục 8 (Dashboard + thống kê 3 góc nhìn & xuất CSV/Excel Web).
-   - Mục 5 đã đạt QA cục bộ, chờ áp dụng `teacher_permissions.sql` sau `session_admin.sql`. Mục 9 đã đạt QA cục bộ trên web chung. Mục 6 đã có giao diện liên kết UUID ở QA cục bộ. Mục 7 đã đạt QA cục bộ. Cần áp dụng account_admin.sql, admin_audit.sql và rà cấu hình đăng ký công khai trước khi triển khai. Cần kiểm tra RLS trên môi trường đích trước khi triển khai.
+   - Mục 5 đã đạt QA cục bộ, chờ áp dụng `teacher_permissions.sql` sau `session_admin.sql`. Mục 9 đã đạt QA cục bộ trên web chung. Mục 6 đã có giao diện liên kết UUID ở QA cục bộ. Mục 7.1 đã đạt QA cục bộ. Cần áp dụng account_admin.sql, admin_audit.sql, audit_scope.sql và rà cấu hình đăng ký công khai trước khi triển khai. Cần kiểm tra RLS trên môi trường đích trước khi triển khai.
    - *Pha 2:* Mục 11–14 (đăng ký mặt qua FastAPI + Runtime Backend URL `dev_admin`, SV tự nộp chờ duyệt, màn duyệt `v_yeu_cau_khuon_mat_an_toan`, xem `NhatKyXacThuc`).
 4. **[Triển khai Ca học]** Đã kiểm tra quy tắc lịch ở QA cục bộ. Cần rà lịch cũ thiếu giờ kết thúc và xung đột tồn tại trước khi áp dụng `FaceID-Database/session_admin.sql` trên Cloud. Chưa cập nhật Vercel.
 5. **[AI Core & Anti-spoofing (Pha 2) — Dữ liệu thực nghiệm & audit chưa đủ]**
