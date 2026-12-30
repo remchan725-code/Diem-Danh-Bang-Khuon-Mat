@@ -2,7 +2,44 @@
 const url=import.meta.env.VITE_SUPABASE_URL
 const key=import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
 export const demo=import.meta.env.DEV&&!url&&!key
-export const db=url&&key?createClient(url,key,{auth:{persistSession:false,detectSessionInUrl:false}}):null
+const sessionKey=url?'faceid-'+new URL(url).host+'-auth':''
+const recovery=new URLSearchParams(location.hash.slice(1)).has('access_token')
+let remember=false
+let temporary=recovery?new Map():null
+export function rememberSession(value){
+ remember=value
+}
+export function clearSession(){
+ for(const store of [sessionStorage,localStorage])store.removeItem(sessionKey)
+}
+const storage={
+ getItem(k){
+  if(temporary)return temporary.get(k)??null
+  const tab=sessionStorage.getItem(k)
+  if(tab!==null)return tab
+  const saved=localStorage.getItem(k)
+  if(saved&&k===sessionKey)remember=true
+  return saved
+ },
+ setItem(k,v){
+  if(temporary){temporary.set(k,v);return}
+  const dest=remember?localStorage:sessionStorage
+  dest.setItem(k,v)
+  if(k===sessionKey)(remember?sessionStorage:localStorage).removeItem(k)
+ },
+ removeItem(k){
+  if(temporary){temporary.delete(k);return}
+  localStorage.removeItem(k)
+  sessionStorage.removeItem(k)
+ }
+}
+export function endRecovery(success){
+ const value=temporary?.get(sessionKey)
+ temporary=null
+ remember=false
+ if(success&&value)storage.setItem(sessionKey,value)
+}
+export const db=url&&key?createClient(url,key,{auth:{storage,storageKey:sessionKey,persistSession:true,autoRefreshToken:true,detectSessionInUrl:false}}):null
 
 export const sampleSessions=[['CNTT 01','07:30','09:30'],['CNTT 02','10:00','12:00'],['CNTT 03','13:30','15:30']].map(([ten_lop,start,end],i)=>({
  id:201+i,lop_id:i+1,lophoc:{ten_lop},ngay:new Date(Date.now()+(i===2?3:-2)*86400000).toISOString().slice(0,10),

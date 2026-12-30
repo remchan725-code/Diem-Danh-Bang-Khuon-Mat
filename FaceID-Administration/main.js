@@ -1,4 +1,4 @@
-﻿import {db,demo,load,records,save,read} from './data'
+﻿import {db,demo,clearSession,rememberSession,endRecovery,load,records,save,read} from './data'
 import {createIcons,ScanFace,CalendarDays,Search,Pencil,LogOut,RefreshCw,Users,Check,Clock,Minus} from 'lucide'
 const icons=()=>createIcons({icons:{ScanFace,CalendarDays,Search,Pencil,LogOut,RefreshCw,Users,Check,Clock,Minus}})
 const $=s=>document.querySelector(s)
@@ -14,7 +14,19 @@ function notice(message){
 }
 async function startAuth(){
  const params=new URLSearchParams(location.hash.slice(1))
- if(!params.has('access_token')&&!params.has('error')&&!new URLSearchParams(location.search).has('error'))return login()
+ if(!params.has('access_token')&&!params.has('error')&&!new URLSearchParams(location.search).has('error')){
+  try{
+   const {session:active}=await read(db.auth.getSession())
+   if(!active)return login()
+   user=(await read(db.auth.getUser())).user
+   if(!user?.email_confirmed_at||user.id!==active.user.id)throw Error()
+   return refresh(undefined,true)
+  }catch{
+   login()
+   notice('Không xác minh được phiên. Hãy đăng nhập lại.')
+   return
+  }
+ }
  history.replaceState(null,'',location.pathname)
  try{
  const access_token=params.get('access_token'),refresh_token=params.get('refresh_token')
@@ -23,6 +35,7 @@ async function startAuth(){
  user=(await read(db.auth.getUser())).user
  if(!user?.email_confirmed_at)throw Error()
  }catch{
+ endRecovery(false)
  login()
  notice('Liên kết không hợp lệ hoặc đã hết hạn. Hãy yêu cầu liên kết mới.')
  return
@@ -39,6 +52,7 @@ async function startAuth(){
  submit.disabled=true
  try{
  await read(db.auth.updateUser({password:first.value}))
+ endRecovery(true)
  notice('Đã lưu mật khẩu.')
  await refresh(undefined,true)
  }catch{notice('Không lưu được mật khẩu. Kiểm tra mật khẩu hoặc yêu cầu liên kết mới.')}
@@ -46,7 +60,7 @@ async function startAuth(){
  }
 }
 function login(){
- main.innerHTML=`<form class="login">${brand}<h1>Đăng nhập</h1><p>Hệ thống điểm danh dành cho sinh viên, giảng viên và quản trị viên.</p><label>Email<input type="email" required autocomplete="username"></label><label>Mật khẩu<input type="password" required autocomplete="current-password"></label><button class="primary">Đăng nhập</button></form>`
+ main.innerHTML=`<form class="login">${brand}<h1>Đăng nhập</h1><p>Hệ thống điểm danh dành cho sinh viên, giảng viên và quản trị viên.</p><label>Email<input type="email" required autocomplete="username"></label><label>Mật khẩu<input type="password" required autocomplete="current-password"></label><label class="remember"><input id="remember" type="checkbox">Ghi nhớ đăng nhập trên máy cá nhân</label><button class="primary">Đăng nhập</button></form>`
  $('form').insertAdjacentHTML('beforeend','<button type="button" id="recover">Gửi liên kết đặt mật khẩu</button>')
  $('#recover').onclick=async e=>{
  const email=$('[type=email]')
@@ -62,7 +76,8 @@ function login(){
  icons()
  $('form').onsubmit=async e=>{
  e.preventDefault()
- const [email,password,button]=e.target.elements
+ const [email,password,remember,button]=e.target.elements
+ rememberSession(remember.checked)
  button.disabled=true
  try{
  user=(await read(db.auth.signInWithPassword({email:email.value,password:password.value}))).user
@@ -101,7 +116,7 @@ import {audit} from './audit'
 import {classroom} from './classroom'
 import {schedule,editSession,locked} from './sessions'
 async function logout(){
- try{await db.auth.signOut({scope:'local'})}finally{location.reload()}
+ try{await db.auth.signOut({scope:'local'})}finally{clearSession();location.reload()}
 }
 function staffBook(){
  return `<section><h1>Sổ điểm danh</h1><button id="reload">${icon('refresh-cw')} Làm mới</button></section>
@@ -232,6 +247,11 @@ function openForm(row){
  }
 }
 if(demo)refresh(undefined,true)
-else if(db)startAuth()
+else if(db){
+ db.auth.onAuthStateChange((event,active)=>{
+  if(profile&&(event==='SIGNED_OUT'||(active&&active.user.id!==user?.id)))location.reload()
+ })
+ startAuth()
+}
 else main.textContent='Thiếu URL hoặc khóa công khai Supabase.'
 

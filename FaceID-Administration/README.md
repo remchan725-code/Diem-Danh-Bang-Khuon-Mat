@@ -37,7 +37,7 @@ VITE_SUPABASE_PUBLISHABLE_KEY=YOUR_PUBLISHABLE_KEY
 ```
 
 Chỉ dùng khóa công khai. Mọi biến VITE_ đều có thể đọc từ trình duyệt.
-Phiên đăng nhập chỉ lưu trong bộ nhớ. Kiểm tra phân quyền bằng tài khoản QA
+Phiên đăng nhập mặc định được giữ trong tab khi tải lại trang. Chỉ chọn “Ghi nhớ đăng nhập trên máy cá nhân” trên thiết bị riêng để lưu phiên qua lần mở trình duyệt sau. Web xác minh lại người dùng và quyền khi mở trang. Đăng xuất sau khi sử dụng máy chung. Kiểm tra phân quyền bằng tài khoản QA
 trước khi dùng dữ liệu thật. Chế độ mẫu không kiểm thử RLS, JWT hoặc nhật ký SQL.
 
 ## Kiểm thử đăng nhập cục bộ
