@@ -6,6 +6,10 @@
 
 ## Lịch Sử Thay Đổi
 
+- **[2026-12-30 | v3.3 | Chuẩn hóa lời tóm tắt commit GitHub gộp 1 khối bằng tiếng Việt]**
+  - **File cập nhật:** `.agents/rules/memory-maintenance.md` (Mục 3).
+  - **Lý do:** Theo yêu cầu của chủ dự án (`28–29/12`), gộp tiêu đề + mô tả commit vào 1 khối code duy nhất và mặc định viết bằng tiếng Việt sau mỗi nhiệm vụ chỉnh sửa file.
+
 - **[2026-12-28 | v3.2 | Bổ sung quy ước tự viết lời tóm tắt commit GitHub sau mỗi nhiệm vụ]**
   - **File cập nhật:** `.agents/rules/memory-maintenance.md` (Mục 3).
   - **Lý do:** Chủ dự án yêu cầu sau mỗi lần hoàn tất chỉnh sửa file, Antigravity luôn kèm sẵn mẫu lời tóm tắt commit GitHub để copy commit nhanh mà vẫn giữ nguyên quy tắc không tự `git add`/`commit`/`push`.
