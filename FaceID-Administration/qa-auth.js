@@ -32,7 +32,9 @@ function endpoint(id,port){
 }
 const realAI=process.argv.includes('--ai')
 const photo=realAI?readFileSync(process.env.FACEID_QA_IMAGE):null
-let browser,server,stack
+const preview=process.argv.includes('--preview')
+if(preview&&(!realAI||!process.argv.includes('--faces')))throw Error('Preview requires face AI QA')
+let browser,server,stack,closeGateway
 docker('network','create',net)
 try{
  const pg=start('db','pgvector/pgvector:pg16',{POSTGRES_PASSWORD:password},
@@ -86,10 +88,12 @@ try{
  'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY':'"local-qa"'
  },server:{host:'127.0.0.1',proxy:{'/auth/v1':proxy(authUrl),'/rest/v1':proxy(restUrl)}}})
  await server.listen()
- browser=await chromium.launch({channel:'msedge'})
+ const python=resolve(process.platform==='win32'?'../.venv/Scripts/python.exe':'../.venv/bin/python')
+ const qa=preview?await import('./qa-preview.js'):null
+ const certificate=qa?.qaCertificate(python)
+ browser=await chromium.launch({channel:'msedge',args:preview?['--ignore-certificate-errors-spki-list='+certificate.pin]:[]})
  const page=await browser.newPage()
  if(realAI){
-  const python=resolve(process.platform==='win32'?'../.venv/Scripts/python.exe':'../.venv/bin/python')
   const ports=[authUrl,endpoint(pg,5432),server.resolvedUrls.local[0]].map(url=>new URL(url).port)
   stack=spawn(python,['-u','../tests/face_stack.py',...ports],{
    env:{...process.env,DB_PASSWORD:password,PYTHONIOENCODING:'utf-8'},windowsHide:true,stdio:['pipe','pipe','inherit']
@@ -102,7 +106,9 @@ try{
     if(/^QA_API=http:\/\/127\.0\.0\.1:\d+$/.test(line)){clearTimeout(timer);resolve(line.slice(7))}
    })
   })
-  await page.addInitScript(url=>{window.qaApi=url},api)
+  if(preview){
+   closeGateway=await qa.previewTest({page,api,authUrl,restUrl,tls:certificate.tls})
+  }else await page.addInitScript(url=>{window.qaApi=url},api)
  }
  page.setDefaultTimeout(6000)
  page.on('response',r=>{if(r.status()>=400)console.log(r.status(),new URL(r.url()).pathname)})
@@ -136,7 +142,7 @@ try{
   for await(const chunk of await download.createReadStream())chunks.push(chunk)
   return Buffer.concat(chunks)
  }
- await page.goto(server.resolvedUrls.local[0])
+ if(!preview)await page.goto(server.resolvedUrls.local[0])
  if(process.argv.includes('--faces')){
   const {testFaces}=await import('./qa-faces.js')
   await testFaces({page,sql,login,authUrl,photo})
@@ -666,6 +672,7 @@ try{
  console.log('Role dashboards, shared login, student isolation, Auth, RLS, RPC, students, teachers, classes, enrollment, schedule, concurrent booking and audit OK')
  }
 }finally{
+ closeGateway?.()
  stack?.kill()
  try{
  await browser?.close()

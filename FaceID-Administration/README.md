@@ -216,3 +216,15 @@ Cần Docker Desktop, Edge, môi trường Python .venv ở gốc dự án, các
 Bài thử dùng cùng một ảnh cho hai lần gửi. Edge gọi FastAPI và AI Core qua các cổng loopback ngẫu nhiên. Bộ thử chỉ chuyển yêu cầu kiểm tra phiên từ địa chỉ QA sang GoTrue tạm, giữ xác thực token. PostgreSQL dùng tmpfs trong Docker. Mỗi lượt tạo khóa Fernet riêng và dừng dịch vụ khi kết thúc. Không dùng khóa tạm này cho môi trường triển khai. Bài thử kiểm tra vector 512 chiều, mẫu mã hóa, ảnh đối chiếu, quyền duyệt, nhật ký và việc xóa dữ liệu tạm. Camera vẫn được mô phỏng. Đây không phải phép đo FAR hay kiểm thử chống giả mạo.
 
 Không đặt URL loopback của bài thử trong cấu hình Vercel. Khi chưa có FastAPI HTTPS, Preview chỉ hỗ trợ đọc và xử lý yêu cầu có sẵn theo quyền. Để kiểm tra Cloud chỉ đọc, không gửi hay xử lý yêu cầu trên Preview.
+
+### Kiểm thử Vercel Preview với HTTPS cục bộ
+
+Chỉ dùng cho một bản Preview riêng đã kiểm tra mã nguồn, trên máy chạy bộ thử. Giữ nguyên các biến môi trường của dự án Vercel. Trong yêu cầu tạo deployment thử nghiệm, đặt riêng buildCommand như sau.
+
+```sh
+VITE_SUPABASE_URL=https://127.0.0.1:37418 VITE_FACE_API_URL=https://127.0.0.1:37418 VITE_SUPABASE_PUBLISHABLE_KEY=isolated-qa npm run build
+```
+
+Chờ READY. Trên máy thử, đặt FACEID_QA_PREVIEW bằng URL deployment cụ thể có quyền truy cập và FACEID_QA_IMAGE bằng đường dẫn JPEG được phép dùng, dưới 2 MB. Giữ URL có mã truy cập trong biến môi trường riêng, tránh đưa vào Git hay nhật ký. Chạy `npm run test:faces:preview` trong FaceID-Administration.
+
+Edge tải giao diện từ Vercel. Các lệnh đăng nhập, đọc dữ liệu, gửi mẫu và duyệt chạy qua cổng HTTPS 37418 chỉ lắng nghe trên loopback. Chứng chỉ được tạo trong bộ nhớ cho mỗi lần chạy và chỉ được tin theo khóa công khai trong tiến trình Edge thử nghiệm. Bộ thử giới hạn nguồn web, dùng khóa ngẫu nhiên ở cổng và tài khoản tạm trong Docker. Không cài chứng chỉ vào hệ thống. Không dùng tài khoản Cloud trên bản này. Kết thúc bài thử sẽ đóng cổng và dừng dịch vụ. Triển khai lại Preview thông thường để trả địa chỉ nhánh về cấu hình ban đầu. Không promote bản thử lên production.
