@@ -8,6 +8,7 @@
     "test:load": "node qa-auth.js --load",
     "test:faces": "node qa-auth.js --faces",
     "test:faces:ai": "node qa-auth.js --faces --ai",
+    "test:faces:serverless": "node qa-auth.js --faces --ai --serverless",
     "test:faces:preview": "node qa-auth.js --faces --ai --preview",
     "test": "node smoke.js",
     "dev": "vite",

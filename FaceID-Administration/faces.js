@@ -5,11 +5,30 @@ const view='v_yeu_cau_khuon_mat_an_toan'
 const labels={cho_duyet:'Chờ duyệt',da_duyet:'Đã duyệt',tu_choi:'Từ chối'}
 const stamp=value=>new Date(value).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'short'})
 function uploadUrl(){
+ if(import.meta.env.PROD&&!import.meta.env.VITE_FACE_API_URL)return location.origin+'/api/v1/yeu-cau-khuon-mat'
  try{
   const url=new URL(import.meta.env.VITE_FACE_API_URL)
   const local=['localhost','127.0.0.1','[::1]'].includes(url.hostname)
   if(url.protocol==='https:'||(local&&url.protocol==='http:'))return url.origin+'/api/v1/yeu-cau-khuon-mat'
  }catch{}
+}
+
+// Keep multipart requests below the Vercel limit even for five camera photos.
+async function preparePhoto(file,limit){
+ if(file.size<=limit)return file
+ const image=await createImageBitmap(file)
+ try{
+  const canvas=document.createElement('canvas')
+  for(const edge of [1600,1280,960]){
+   const scale=Math.min(1,edge/Math.max(image.width,image.height))
+   canvas.width=Math.max(1,Math.round(image.width*scale))
+   canvas.height=Math.max(1,Math.round(image.height*scale))
+   canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height)
+   const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.9))
+   if(blob&&blob.size<=limit)return blob
+  }
+  throw Error('size')
+ }finally{image.close()}
 }
 
 export function faces({student,admin,userId,esc,notice}){
@@ -72,7 +91,7 @@ export function faces({student,admin,userId,esc,notice}){
    <div hidden><video muted playsinline></video><section><button type="button" id="takePhoto">Chụp ảnh</button>
    <button type="button" id="stopCamera">Tắt camera</button></section></div>
    <label>${replacing?'Lý do cập nhật mẫu (ít nhất 5 ký tự)':'Ghi chú (không bắt buộc)'}<input name="ghi_chu" maxlength="500" ${replacing?'required':''}></label>
-   <label class="faceConfirm"><input type="checkbox" required>Tôi đồng ý gửi ảnh để tạo mẫu điểm danh. Người duyệt có thể xem ảnh đầu tiên. Khi được duyệt, mẫu mới sẽ thay thế mẫu cũ.</label>
+   <label class="faceConfirm"><input type="checkbox" required>Tôi đồng ý gửi ảnh để tạo mẫu điểm danh cho đề tài nghiên cứu. Hệ thống có thể thu nhỏ ảnh trước khi gửi. Người duyệt có thể xem ảnh đầu tiên. Khi được duyệt, mẫu mới sẽ thay thế mẫu cũ.</label>
    <div role="alert"></div><button type="submit" class="primary">Gửi yêu cầu</button></form>`
   const form=$('#faceForm')
   const stopCamera=enableCapture(form)
@@ -96,10 +115,20 @@ export function faces({student,admin,userId,esc,notice}){
    msg.textContent='Đang xử lý ảnh…'
    let update=false
    try{
+    body.delete('anh')
+    try{
+     for(const file of files){
+      const photo=await preparePhoto(file,Math.floor(4100000/files.length))
+      body.append('anh',photo,photo.type==='image/png'?'face.png':'face.jpg')
+     }
+    }catch{
+     msg.textContent='Không thể đọc hoặc thu nhỏ ảnh. Hãy chọn ảnh JPEG hoặc PNG nhỏ hơn.'
+     return
+    }
     const {data:{session}}=await db.auth.getSession()
     if(!root.isConnected||session?.user.id!==userId)throw Error()
     const res=await fetch(endpoint,{method:'POST',headers:{Authorization:'Bearer '+session.access_token},
-     body,redirect:'error',signal:AbortSignal.timeout(90000)})
+     body,redirect:'error',signal:AbortSignal.timeout(150000)})
     if(res.status===409){
      notice('Đã có yêu cầu chờ duyệt.')
      update=true
@@ -107,6 +136,8 @@ export function faces({student,admin,userId,esc,notice}){
      notice('Đã gửi mẫu để xét duyệt.')
      update=true
     }else if(res.status===400||res.status===422)msg.textContent='Ảnh chưa đạt. Hãy chọn ảnh rõ nét, mỗi ảnh có đúng một khuôn mặt.'
+    else if(res.status===413)msg.textContent='Ảnh quá lớn. Hãy gửi ít ảnh hơn.'
+    else if(res.status===429)msg.textContent='Máy chủ đang bận. Hãy thử lại sau ít phút.'
     else if([401,403].includes(res.status))msg.textContent='Hãy đăng nhập lại và kiểm tra liên kết hồ sơ.'
     else throw Error()
    }catch{msg.textContent='Chưa xác nhận được kết quả. Hãy làm mới lịch sử trước khi gửi lại.'}

@@ -21,6 +21,20 @@ export async function testFaces({page,sql,login,authUrl,photo:realPhoto}){
   RAISE EXCEPTION 'unexpected success';
  END $$;`)
  deny('teacher',1)
+ if(process.argv.includes('--serverless')){
+  sql(`BEGIN;
+   SELECT set_config('request.jwt.claims',json_build_object('sub',id)::text,true)
+   FROM auth.users WHERE email='student@example.com';
+   SET LOCAL ROLE authenticated;
+   DO $$ BEGIN
+     BEGIN
+       PERFORM face_submission_create(1,'',1,array_fill(0.01::real,ARRAY[512]),0.96,'data:image/jpeg;base64,eA==',repeat('ab',300));
+     EXCEPTION WHEN insufficient_privilege THEN RETURN;
+     END;
+     RAISE EXCEPTION 'Direct submission was allowed';
+   END $$;
+   ROLLBACK;`)
+ }
  let calls=0
  // Stub only FastAPI inference and insertion. Verify the real local GoTrue session.
  if(realPhoto)page.on('response',r=>{

@@ -35,6 +35,24 @@ def run():
         CORS_ALLOWED_ORIGINS=f"http://127.0.0.1:{web_port}",
         FRONTEND_ORIGIN="", CORS_ALLOW_ORIGIN_REGEX="", NO_PROXY="127.0.0.1,localhost",
     )
+    if os.getenv("QA_FACE_SUBMIT"):
+        import importlib.util
+        from fastapi.middleware.cors import CORSMiddleware
+        os.environ.update(FACE_SUBMIT_SECRET=os.environ["QA_FACE_SUBMIT"],
+                          FACE_WEIGHTS=str(Path.home() / ".insightface/models/buffalo_l"),
+                          VITE_SUPABASE_URL=f"http://127.0.0.1:{web_port}",
+                          VITE_SUPABASE_PUBLISHABLE_KEY="qa", VERCEL_ENV="test")
+        endpoint = Path(__file__).resolve().parents[1] / "FaceID-Administration/api/v1/yeu-cau-khuon-mat.py"
+        spec = importlib.util.spec_from_file_location("enrollment", endpoint)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        # The Vite proxy to Docker PostgREST runs on HTTP loopback only.
+        module.configured = lambda: True
+        module.app.add_middleware(CORSMiddleware, allow_origins=[os.environ["CORS_ALLOWED_ORIGINS"]],
+                                  allow_methods=["POST"], allow_headers=["Authorization", "Content-Type"])
+        print("QA_API=" + start(module.app), flush=True)
+        sys.stdin.readline()
+        return
     from ai_service.insightface_run import app as ai
     os.environ["AI_CORE_BASE_URL"] = start(ai)
     import main

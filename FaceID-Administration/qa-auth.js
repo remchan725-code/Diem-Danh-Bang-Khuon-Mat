@@ -31,6 +31,7 @@ function endpoint(id,port){
  return 'http://'+docker('port',id,String(port))
 }
 const realAI=process.argv.includes('--ai')
+const gatewayKey=process.argv.includes('--serverless')?randomUUID():''
 const photo=realAI?readFileSync(process.env.FACEID_QA_IMAGE):null
 const preview=process.argv.includes('--preview')
 if(preview&&(!realAI||!process.argv.includes('--faces')))throw Error('Preview requires face AI QA')
@@ -76,6 +77,8 @@ try{
  INSERT INTO dotdiemdanh(ca_hoc_id,loai,trang_thai,dong_luc) VALUES (1,'dau_gio','dong',now()),(1,'cuoi_gio','dong',now());
  INSERT INTO lichsudiemdanh(ca_hoc_id,sinh_vien_id,trang_thai,dau_gio,cuoi_gio) VALUES(1,1,'co_mat',true,true);
  UPDATE cauhinhquyengiangvien SET cho_phep_chinh_sua_diem_danh=true,cho_phep_doi_ca=false;`)
+ if(gatewayKey)sql(String.raw`\i /schema/face_submit.sql
+ INSERT INTO face_private.gateway(digest) VALUES(sha256(convert_to('${gatewayKey}','UTF8')));`)
  const rest=start('rest','postgrest/postgrest:v12.2.12',{
  PGRST_DB_URI:'postgres://gateway:'+password+'@db:5432/postgres',PGRST_DB_SCHEMAS:'public',
  PGRST_DB_ANON_ROLE:'anon',PGRST_JWT_SECRET:secret},['-p','127.0.0.1::3000'])
@@ -96,7 +99,7 @@ try{
  if(realAI){
   const ports=[authUrl,endpoint(pg,5432),server.resolvedUrls.local[0]].map(url=>new URL(url).port)
   stack=spawn(python,['-u','../tests/face_stack.py',...ports],{
-   env:{...process.env,DB_PASSWORD:password,PYTHONIOENCODING:'utf-8'},windowsHide:true,stdio:['pipe','pipe','inherit']
+   env:{...process.env,QA_FACE_SUBMIT:gatewayKey,DB_PASSWORD:password,PYTHONIOENCODING:'utf-8'},windowsHide:true,stdio:['pipe','pipe','inherit']
   })
   const api=await new Promise((resolve,reject)=>{
    const timer=setTimeout(()=>reject(Error('AI startup timeout')),120000)

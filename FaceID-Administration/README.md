@@ -203,7 +203,7 @@ Tab Khuôn mặt xuất hiện sau khi đăng nhập qua Supabase. Chế độ d
 
 ### Cấu hình và kiểm thử
 
-Đặt VITE_FACE_API_URL trong .env.local hoặc biến môi trường lúc build bằng địa chỉ gốc của FastAPI do dự án quản lý, ví dụ http://127.0.0.1:8000 khi chạy cục bộ. Không thêm đường dẫn /api. Web gửi mã truy cập Supabase và ảnh tới máy chủ này qua POST /api/v1/yeu-cau-khuon-mat. Dùng HTTPS khi triển khai. Nếu thiếu địa chỉ, web chỉ khóa phần nộp mẫu. Khởi động lại Vite hoặc build lại sau khi thay biến.
+Khi build trên Vercel, để trống VITE_FACE_API_URL để dùng FastAPI cùng tên miền ở `/api/v1/yeu-cau-khuon-mat`. Khi dùng Vite dev với backend riêng, đặt VITE_FACE_API_URL trong .env.local bằng địa chỉ gốc tin cậy, ví dụ http://127.0.0.1:8000. Không thêm đường dẫn /api. Web gửi mã truy cập Supabase và ảnh tới máy chủ này. Khởi động lại Vite hoặc build lại sau khi thay biến.
 
 Trên FastAPI, thêm chính xác nguồn web vào CORS_ALLOWED_ORIGINS hoặc FRONTEND_ORIGIN. Backend cần cùng dự án Supabase với web, kết nối PostgreSQL, khóa mã hóa và AI Core. Không đặt khóa bí mật trong biến VITE_. Cần chạy phiên bản backend có kiểm tra lý do khi thay mẫu. Camera cần HTTPS hoặc localhost và người dùng cấp quyền.
 
@@ -215,7 +215,15 @@ Cần Docker Desktop, Edge, môi trường Python .venv ở gốc dự án, các
 
 Bài thử dùng cùng một ảnh cho hai lần gửi. Edge gọi FastAPI và AI Core qua các cổng loopback ngẫu nhiên. Bộ thử chỉ chuyển yêu cầu kiểm tra phiên từ địa chỉ QA sang GoTrue tạm, giữ xác thực token. PostgreSQL dùng tmpfs trong Docker. Mỗi lượt tạo khóa Fernet riêng và dừng dịch vụ khi kết thúc. Không dùng khóa tạm này cho môi trường triển khai. Bài thử kiểm tra vector 512 chiều, mẫu mã hóa, ảnh đối chiếu, quyền duyệt, nhật ký và việc xóa dữ liệu tạm. Camera vẫn được mô phỏng. Đây không phải phép đo FAR hay kiểm thử chống giả mạo.
 
-Không đặt URL loopback của bài thử trong cấu hình Vercel. Khi chưa có FastAPI HTTPS, Preview chỉ hỗ trợ đọc và xử lý yêu cầu có sẵn theo quyền. Để kiểm tra Cloud chỉ đọc, không gửi hay xử lý yêu cầu trên Preview.
+Không đặt URL loopback của bài thử trong cấu hình Vercel thông thường. Để kiểm tra Cloud chỉ đọc, không gửi hay xử lý yêu cầu trên Preview.
+
+### API đăng ký cùng tên miền trên Vercel
+
+Chỉ sử dụng buffalo_l cho nghiên cứu phi thương mại theo [điều kiện của InsightFace](https://github.com/deepinsight/insightface/blob/master/model_zoo/README.md). Máy chủ chạy hai mạng phát hiện và nhận dạng bằng ONNX Runtime CPU. Mỗi tiến trình mới phải tải bộ mô hình từ nguồn chính thức và xác minh hai mã SHA-256. Lần gửi đầu có thể chậm. Trình duyệt thu nhỏ tệp lớn để tổng dung lượng ảnh không vượt 4,1 MB. Ảnh tĩnh đăng ký vẫn cần người đối chiếu, không chứng minh người thật đang ở trước camera.
+
+1. Áp dụng FaceID-Database/face_submit.sql sau các migration quản trị. Máy chủ dùng VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY và phiên sinh viên. Không cần khóa service_role. Chỉ thiết lập FERNET_KEY và FACE_SUBMIT_SECRET trong biến máy chủ Production, không đặt tiền tố VITE_. Giữ khóa Fernet ổn định để đọc được dữ liệu cũ. Cấu hình một hàng face_private.gateway chứa SHA-256 dạng bytea của chuỗi FACE_SUBMIT_SECRET UTF-8. Không đưa giá trị bí mật vào SQL hoặc Git.
+2. GET đường dẫn API cho biết cấu hình có đầy đủ hay không. POST cần phiên sinh viên đang hoạt động đã liên kết. Cơ sở dữ liệu kiểm tra lại chủ hồ sơ và xác thực máy chủ trước khi nhận mẫu. SQL lưu cả vector dùng để so sánh, bản mã hóa và ảnh xem trước trong hàng chờ. Khi xét duyệt, RPC hiện có xóa dữ liệu tạm và chỉ chuyển mẫu sang hồ sơ khi phê duyệt.
+3. Kiểm tra Docker bằng npm run test:faces:serverless với FACEID_QA_IMAGE như trên. Chế độ kiểm thử suy luận trên Preview dùng FACE_PROBE_TOKEN riêng trong nhánh thử, chỉ trả số đo và không gọi Supabase. Không cấu hình token này cho Production.
 
 ### Kiểm thử Vercel Preview với HTTPS cục bộ
 

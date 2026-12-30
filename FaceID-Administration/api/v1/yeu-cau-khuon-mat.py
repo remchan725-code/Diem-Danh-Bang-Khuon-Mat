@@ -69,7 +69,7 @@ async def submit(request: Request):
     token = request.headers.get("authorization", "")
     probe = os.getenv("FACE_PROBE_TOKEN", "")
     dry = PREVIEW and bool(probe) and secrets.compare_digest(token.encode(), ("Bearer " + probe).encode())
-    if not token.startswith("Bearer ") or len(token) < 20:
+    if not token.isascii() or not token.startswith("Bearer ") or len(token) < 20:
         raise HTTPException(401, "Cần đăng nhập")
     headers = {"apikey": PUBLISHABLE, "Authorization": token}
     if not dry:
