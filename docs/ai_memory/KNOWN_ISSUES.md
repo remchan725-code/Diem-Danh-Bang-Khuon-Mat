@@ -1,6 +1,6 @@
 # KNOWN_ISSUES — Lỗi Biên, Nợ Kỹ Thuật & Mục Chưa Kiểm Chứng
 
-> **Cập nhật lần cuối:** 2026-12-30 (20:55, đồng bộ tới commit `260cef2`)
+> **Cập nhật lần cuối:** 2026-12-31 (03:30, đồng bộ merge `a48698b` + `2fd9d1d`)
 >
 > **Quy tắc file này:** Theo dõi các lỗi đã biết, rủi ro bảo mật và phần chưa test thật. **Xóa ngay** mục nào đã xử lý + xác minh xong; **không tự ý sửa ngoài phạm vi task** trừ khi chủ dự án yêu cầu. Giữ **≤ 120 dòng**.
 
@@ -9,9 +9,9 @@
 ## 1. Ưu Tiên Cao (Bảo Mật, Production & Thực Nghiệm Pha 2)
 
 1. **[Supabase Cloud — Cảnh báo Security Advisor còn mở]** Trên project `vvholtqyeyvvgcjyfsqq`: (a) extension `vector` nằm trong schema `public`; (b) hàm `rls_auto_enable` có sẵn; (c) một số hàm `SECURITY DEFINER` trong `migration_2026_11_25_phase1_sync.sql` dùng `SET search_path = public` thay vì `''`; (d) tính năng chặn mật khẩu rò rỉ yêu cầu gói Pro (dự án đang Free). Cần rà trước khi nạp dữ liệu sinh trắc học thật.
-2. **[Production Auth & Mục 10 — Phần chưa xác minh trên tên miền thật]**
-   - Đã cấu hình tắt tự đăng ký, mật khẩu ≥ 12 ký tự và Redirect URL cho `https://diem-danh-bang-khuon-mat.vercel.app/`, nhưng **chưa thử gửi email mời/khôi phục thật**, đổi mật khẩu trong phiên cũ và đăng nhập đủ 3 vai trò thật trên Production (mới thử tài khoản `dev_admin` trên Preview).
-   - **Mục 10 (`face_submit.sql` + serverless `/api/v1/yeu-cau-khuon-mat.py` + `260cef2` nhớ phiên):** Đã đạt QA cục bộ & Preview; cần xác nhận đã áp dụng `face_submit.sql`, `face_private.gateway`, biến `FERNET_KEY` / `FACE_SUBMIT_SECRET` và phát hành đầy đủ lên Production chưa.
+2. **[Production & Mục 10.1 / 10.2 — CẢNH BÁO LỆCH GIAO THỨC NẾU AUTO-DEPLOY `main`]**
+   - Production hiện đã chạy Mục 10 (`face_submit.sql`) + ghi nhớ đăng nhập (`260cef2`), nhưng **chưa thử gửi email mời/khôi phục thật**, nộp/duyệt mẫu thật từ thiết bị ngoài và kiểm thử đủ 3 vai trò thật trên `https://diem-danh-bang-khuon-mat.vercel.app/`.
+   - Commit `a48698b` trên `main` chứa **Mục 10.1 (`biometric_privacy.sql` đổi giao thức mã hóa ảnh + bỏ `vector_tho`)** và **`link_auth_email.sql`** (`rpc_lien_ket_email`) — **CHƯA chạy lên Supabase Cloud** và **đang dừng trước chuyển đổi Mục 10.2** (chưa có bản sao DB thật & chưa xác minh khóa `FERNET_KEY` gốc trên Production). Cần kiểm tra ngay trạng thái deploy Vercel để tránh Production gọi giao thức Mục 10.1 khi Cloud còn ở Mục 10!
 3. **[PAD Thực Nghiệm — Tụt điểm `live` trên `Web Camera` & thiếu nhóm mẫu]**
    - Trong `face-lab/pad_trials.jsonl` máy Nam hiện có 6 lượt `Web Camera` (đều gắn nhãn ánh sáng `unknown`): **3/5 lượt `live` bị chặn nhầm ở ngưỡng `0.50`**, trong đó 2 lượt mới nhất (`8d4f5d`) chỉ đạt max `0.110` và `0.208` (đã xác minh không do GPU vì lệch CUDA vs CPU chỉ `9.31e-9`). Cần đo có kiểm soát theo ánh sáng (`Đủ sáng`/`Thiếu sáng`/`Ngược sáng`) để xác định nguyên nhân.
    - Cả hai máy vẫn **chưa có lượt `print` (ảnh in giấy)** và máy Nam chưa có `replay`; chưa đủ cỡ mẫu đa người độc lập để đổi ngưỡng khỏi mặc định (`PAD=0.5`, `NGUONG_KHOP=0.4`, `FACE_LIVENESS=off`).

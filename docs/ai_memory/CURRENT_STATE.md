@@ -1,6 +1,6 @@
 # CURRENT_STATE — Trạng Thái Hiện Tại Dự Án (Hot Context Cho AI Agent)
 
-> **Cập nhật lần cuối:** 2026-12-30 (20:55, đồng bộ tới commit `260cef2`)
+> **Cập nhật lần cuối:** 2026-12-31 (03:30, đồng bộ merge `a48698b` + `2fd9d1d`)
 >
 > **Giao thức gốc:** Đọc kèm `PROTOCOL.md` (v1.0, 26/12/2026 — thay thế `AGENTS.md`, `CLAUDE.md`, `CODEX.md`).
 >
@@ -22,13 +22,13 @@ Theo góp ý GVHD ngày 19/11/2026 (`docs/ke_hoach/sau_buoi_bao_cao_tien_do_2026
 1. **Web Admin Pha 1 & Supabase Production (`98003ff` → `0ca9a40` → `260cef2`, Đức):**
    - **Cloud & Auth (`vvholtqyeyvvgcjyfsqq`):** Chạy migration `20261229102514` (`session_admin`, `teacher_permissions`, `account_admin`, `admin_audit`, `audit_scope`); tắt tự đăng ký (`disable_signup=true`), tăng mật khẩu ≥ `12` ký tự, bật Secure password change, cấu hình Site URL & Redirect URLs cho `https://diem-danh-bang-khuon-mat.vercel.app/`.
    - **Production Vercel:** Hoàn tất & phát hành Mục 3 (Ca học), Mục 5 (Quyền chung GV), Mục 6 (Tài khoản + liên kết SV), Mục 7 & 7.1 (Nhật ký phạm vi lớp + giải trình/đính chính + CSV), Mục 8 (Thống kê + CSV/Excel 2 sheet), Mục 9 (Dashboard & 1 web chung 3 vai trò, tối ưu phân trang cursor 500 dòng vượt bài đo tải `10.000` bản ghi). Commit mới nhất `260cef2`: giữ phiên trong tab khi F5 + tùy chọn ghi nhớ đăng nhập trên máy cá nhân.
-2. **Pha 2 — Mục 10 Đăng ký & xét duyệt khuôn mặt trên Web (`b7dab79` → `74b893a`, Đức):**
-   - Thêm tab **Khuôn mặt** (`faces.js`, `capture.js`): SV gửi 1–5 ảnh hoặc chụp camera, GV/Admin xem & duyệt/từ chối qua `rpc_duyet_yeu_cau_khuon_mat`.
-   - Thêm serverless API cùng tên miền (`FaceID-Administration/api/v1/yeu-cau-khuon-mat.py`, `face_engine.py` ONNX CPU `buffalo_l` kiểm tra SHA-256 + retry ảnh cận mặt, `FaceID-Database/face_submit.sql` với `face_private.gateway`). Đạt `test:faces`, `test:faces:ai`, `test:faces:serverless`, `test:faces:preview` và 3 test Python mới (`test_web_face_quality.py`).
+2. **Pha 2 — Mục 10, 10.1, 10.2, Liên kết Email & Sửa Webcam (`b7dab79` → `74b893a` → `a48698b`, Đức):**
+   - **Đã lên Production (`260cef2`):** Tab **Khuôn mặt** (`faces.js`, `api/v1/yeu-cau-khuon-mat.py`, `face_submit.sql` đã chạy trên Cloud), sửa ảnh cận mặt (`74b893a`), và lưu phiên / ghi nhớ đăng nhập (`260cef2`).
+   - **Mới gộp trên `main` (`a48698b`, CHƯA ÁP LÊN CLOUD/PRODUCTION):** (a) **Mục 10.1** bảo mật sinh trắc học (`biometric_privacy.sql`, `biometrics.py`, `biometric_keys.py`, bỏ `vector_tho`, mã hóa ảnh AES-256-GCM, hạn 14 ngày + `pg_cron` 5 phút, SV tự thu hồi `THU_HOI_MAU`, so khớp cosine RAM); (b) **Mục 10.2** diễn tập sao lưu/xác minh khóa (`tools/recovery_drill.py`, `tools/fernet_probe.py`, `docs/bao-mat-sinh-trac-hoc.md`); (c) **Liên kết theo Email** (`link_auth_email.sql` `rpc_lien_ket_email` tự dò UUID trong `auth.users` cho cả SV & GV); (d) **Sửa Webcam** (`capture.js` ưu tiên `1280×720` PNG + thumbnail + nút xóa ảnh + khóa lúc encode, `face_engine.py` lọc ngoài khung & căn giữa). **Cảnh báo:** Không phát hành Mục 10.1 hay `link_auth_email` lên Vercel Production trước khi chạy SQL tương ứng và hoàn tất điều kiện khôi phục Mục 10.2!
 3. **Backend, GPU/Async & Công cụ đo PAD (`e7e5dbe`, `fba232c`, `50d356f`, Nam & Đức):**
    - Ghi `NhatKyXacThuc.diem_song` trong `FaceID-Backend/main.py` + `test_pad_one_to_many`.
    - Tách luồng AI bất đồng bộ trong `camera_worker.py`, thêm chọn CPU/GPU đa nền tảng (`ai_service/runtime_providers.py`: CUDA/ROCm/DirectML/CoreML → fallback CPU) và hiển thị kết luận + báo cáo tiếng Việt trong `tools/pad_calibration.py`. Đo RTX 2060 SUPER: `buffalo_l` `16.7 ms` (CUDA) vs `525.7 ms` (CPU), `anti-spoof-mn3` `6.7 ms` (lệch `9.31e-9`).
-   - **Kiểm thử Python cục bộ (30/12):** `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"` đạt **78/80 OK, 0 lỗi, 2 skipped** (`test_two_classes`, `test_pad_one_to_many` cần PG QA local).
+   - **Kiểm thử Python cục bộ (31/12):** `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"` đạt **83/86 OK, 0 lỗi, 3 skipped** (3 bài PG QA local).
 
 ---
 
