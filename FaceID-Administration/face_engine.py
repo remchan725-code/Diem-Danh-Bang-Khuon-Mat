@@ -68,7 +68,11 @@ def networks():
     return _sessions
 
 
-def detect(image, detector):
+class PhotoError(ValueError):
+    """A public, actionable validation error without biometric data."""
+
+
+def locate(image, detector):
     h, w = image.shape[:2]
     size = (int(w * 640 / max(h, w)), int(h * 640 / max(h, w)))
     if min(size) < 32:
@@ -87,20 +91,48 @@ def detect(image, detector):
             scores.append(float(out[i][j, 0]))
             landmarks.append(out[i + 6][j].reshape(5, 2) * stride + center)
     keep = cv2.dnn.NMSBoxes(boxes, scores, 0.49, 0.4)
-    if len(keep) != 1 or scores[keep[0]] < 0.9:
-        raise ValueError("Expected one clear face")
+    if not len(keep):
+        raise PhotoError("Không tìm thấy khuôn mặt. Hãy nhìn thẳng vào camera.")
+    if len(keep) > 1:
+        raise PhotoError("Phát hiện nhiều khuôn mặt. Hãy chọn ảnh chỉ có bạn.")
     idx = keep[0]
     scale = h / size[1]
-    x, y, dx, dy = np.array(boxes[idx]) * scale
+    return np.array(boxes[idx]) * scale, landmarks[idx] * scale, scores[idx]
+
+
+def detect(image, detector):
+    box, points, score = locate(image, detector)
+    x, y, dx, dy = box
     crop = image[max(0, int(y)):int(y + dy), max(0, int(x)):int(x + dx)]
     if min(crop.shape[:2]) < 2:
         raise ValueError("Invalid crop")
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     method = cv2.INTER_AREA if min(gray.shape) > 112 else cv2.INTER_LINEAR
     sharpness = cv2.Laplacian(cv2.resize(gray, (112, 112), interpolation=method), cv2.CV_64F).var()
-    if not 40 <= gray.mean() <= 220 or sharpness < 35:
-        raise ValueError("Low quality")
-    return landmarks[idx] * scale, scores[idx]
+    if not 40 <= gray.mean() <= 220:
+        raise PhotoError("Khuôn mặt quá tối hoặc quá sáng. Hãy chọn nơi có ánh sáng đều.")
+    if sharpness < 35:
+        raise PhotoError("Khuôn mặt bị mờ. Hãy giữ máy ổn định và lấy nét lại.")
+    # Retry a single close-up at a standard face height. Quality and face
+    # count above always use the original frame, never the smaller view.
+    if score < 0.9 and dy >= 0.4 * max(image.shape[:2]):
+        factor = 128 / dy
+        offset = 320 - (box[:2] + box[2:] / 2) * factor
+        matrix = np.array([[factor, 0, offset[0]], [0, factor, offset[1]]])
+        view = cv2.warpAffine(image, matrix, (640, 640))
+        try:
+            second, landmarks, confidence = locate(view, detector)
+        except PhotoError as exc:
+            raise PhotoError("Không xác định chắc chắn khuôn mặt. Hãy lùi xa camera một chút.") from exc
+        second[:2] -= offset
+        second /= factor
+        overlap = np.minimum(box[:2] + box[2:], second[:2] + second[2:]) - np.maximum(box[:2], second[:2])
+        area = np.maximum(overlap, 0).prod()
+        if area >= 0.7 * (dx * dy + second[2:].prod() - area):
+            points, score = (landmarks - offset) / factor, confidence
+    if score < 0.9:
+        raise PhotoError("Không xác định chắc chắn khuôn mặt. Hãy nhìn thẳng và để trọn mặt trong khung.")
+    return points, score
 
 
 def extract(raw):

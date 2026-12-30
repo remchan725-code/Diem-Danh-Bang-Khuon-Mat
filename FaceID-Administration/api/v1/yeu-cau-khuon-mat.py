@@ -51,10 +51,14 @@ def infer(images):
             print("Model startup failed", type(exc).__name__, getattr(exc, "errno", None),
                   getattr(getattr(exc, "response", None), "status_code", None), flush=True)
             raise HTTPException(503, "AI chưa sẵn sàng") from None
-        try:
-            samples = [engine.extract(image) for image in images]
-        except (ValueError, engine.cv2.error):
-            raise HTTPException(400, "Mỗi ảnh cần đúng một khuôn mặt rõ nét") from None
+        samples = []
+        for index, image in enumerate(images, 1):
+            try:
+                samples.append(engine.extract(image))
+            except engine.PhotoError as exc:
+                raise HTTPException(400, f"Ảnh {index} – {exc}") from None
+            except (ValueError, engine.cv2.error):
+                raise HTTPException(400, f"Ảnh {index} – Không xử lý được ảnh. Hãy chọn JPEG hoặc PNG khác.") from None
         vector = np.mean([s[0] for s in samples], axis=0)
         norm = np.linalg.norm(vector)
         if not np.isfinite(norm) or not norm:

@@ -135,7 +135,10 @@ export function faces({student,admin,userId,esc,notice}){
     }else if(res.ok&&(await res.json()).trang_thai==='cho_duyet'){
      notice('Đã gửi mẫu để xét duyệt.')
      update=true
-    }else if(res.status===400||res.status===422)msg.textContent='Ảnh chưa đạt. Hãy chọn ảnh rõ nét, mỗi ảnh có đúng một khuôn mặt.'
+    }else if(res.status===400||res.status===422){
+     const {detail}=await res.json().catch(()=>null)??{}
+     msg.textContent=typeof detail==='string'&&detail.length<=200?detail:'Yêu cầu chưa hợp lệ. Hãy kiểm tra ảnh và thông tin đã nhập.'
+    }
     else if(res.status===413)msg.textContent='Ảnh quá lớn. Hãy gửi ít ảnh hơn.'
     else if(res.status===429)msg.textContent='Máy chủ đang bận. Hãy thử lại sau ít phút.'
     else if([401,403].includes(res.status))msg.textContent='Hãy đăng nhập lại và kiểm tra liên kết hồ sơ.'
