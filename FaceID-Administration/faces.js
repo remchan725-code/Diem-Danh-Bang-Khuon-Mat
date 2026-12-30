@@ -36,7 +36,7 @@ export function faces({student,admin,userId,esc,notice}){
  root.className='faces'
  root.innerHTML=`<section><h1>Đăng ký khuôn mặt</h1><button id="faceReload">Làm mới</button></section>
  <p>${student?'Hồ sơ của bạn · '+esc(student.ma_sv):admin?'Toàn hệ thống':'Sinh viên thuộc các lớp bạn phụ trách'}</p>
- <div id="faceUpload"></div>
+ <div id="faceUpload"></div><div id="facePrivacy"></div>
  <section class="faceFilters"><h2>Yêu cầu đăng ký</h2>
  ${student?'':'<input type="search" id="faceSearch" aria-label="Tìm sinh viên" placeholder="Tên hoặc mã sinh viên">'}
  <select id="faceFilter" aria-label="Trạng thái yêu cầu"><option value="">Tất cả trạng thái</option>
@@ -73,7 +73,25 @@ export function faces({student,admin,userId,esc,notice}){
    people=new Map(profiles.map(p=>[p.id,p]))
    rows=requests.reverse()
    draw()
-   if(student)submission(rows.some(r=>r.trang_thai==='cho_duyet'))
+   if(student){
+    const pending=rows.some(r=>r.trang_thai==='cho_duyet')
+    submission(pending)
+    const privacy=$('#facePrivacy')
+    privacy.replaceChildren()
+    if(people.get(student.id).co_vector_khuon_mat||pending){
+     privacy.innerHTML='<p>Yêu cầu chưa xét duyệt sẽ tự hủy sau 14 ngày.</p><button id="faceRevoke">Thu hồi dữ liệu khuôn mặt</button>'
+     $('#faceRevoke').onclick=async()=>{
+      if(busy||!confirm('Xóa mẫu đang dùng và hủy mọi yêu cầu đang chờ của bạn? Bạn sẽ cần đăng ký lại để điểm danh bằng khuôn mặt. Lịch sử điểm danh vẫn được giữ.'))return
+      busy=reload.disabled=true
+      try{
+       await read(db.rpc('face_revoke_self'))
+       notice('Đã thu hồi dữ liệu khuôn mặt.')
+      }catch{notice('Chưa xác minh được kết quả thu hồi. Hãy kiểm tra lại hồ sơ.')}
+      finally{busy=reload.disabled=false}
+      if(root.isConnected)await refresh()
+     }
+    }
+   }
   }catch{list.textContent='Không tải được yêu cầu. Kiểm tra quyền truy cập và bấm Làm mới.'}
   finally{busy=reload.disabled=false}
  }
@@ -88,10 +106,12 @@ export function faces({student,admin,userId,esc,notice}){
    <label>Chọn 1–5 ảnh JPEG hoặc PNG, mỗi ảnh chỉ có bạn
    <input type="file" name="anh" multiple required accept="image/jpeg,image/png"></label>
    <button type="button" id="openCamera">Mở camera</button>
+   <div id="capturedPhoto" hidden><canvas style="max-width:100%;height:auto"></canvas>
+   <button type="button" id="clearPhotos">Bỏ ảnh đã chọn</button></div>
    <div hidden><video muted playsinline></video><section><button type="button" id="takePhoto">Chụp ảnh</button>
    <button type="button" id="stopCamera">Tắt camera</button></section></div>
    <label>${replacing?'Lý do cập nhật mẫu (ít nhất 5 ký tự)':'Ghi chú (không bắt buộc)'}<input name="ghi_chu" maxlength="500" ${replacing?'required':''}></label>
-   <label class="faceConfirm"><input type="checkbox" required>Tôi đồng ý gửi ảnh để tạo mẫu điểm danh cho đề tài nghiên cứu. Hệ thống có thể thu nhỏ ảnh trước khi gửi. Người duyệt có thể xem ảnh đầu tiên. Khi được duyệt, mẫu mới sẽ thay thế mẫu cũ.</label>
+   <label class="faceConfirm"><input type="checkbox" required>Tôi đồng ý gửi ảnh để tạo mẫu điểm danh cho đề tài nghiên cứu. Hệ thống có thể thu nhỏ ảnh trước khi gửi. Ảnh thu nhỏ đầu tiên được mã hóa để người duyệt đối chiếu và xóa khi xử lý hoặc hết hạn 14 ngày. Khi được duyệt, mẫu mới sẽ thay thế mẫu cũ.</label>
    <div role="alert"></div><button type="submit" class="primary">Gửi yêu cầu</button></form>`
   const form=$('#faceForm')
   const stopCamera=enableCapture(form)
@@ -158,11 +178,21 @@ export function faces({student,admin,userId,esc,notice}){
   busy=reload.disabled=true
   try{
    const cols='id,sinh_vien_id,so_anh,trang_thai,tao_luc,duyet_luc,ghi_chu_sinh_vien,ly_do_duyet,confidence_trung_binh'
-   const r=await read(db.from(view).select(student?cols:cols+',anh_xem_truoc_base64,co_vector_tam').eq('id',id).single())
+   const r=await read(db.from(view).select(student?cols:cols+',co_vector_tam').eq('id',id).single())
    const groups=student?[]:await pages('lophoc_sinhvien','id,lophoc(ten_lop)',q=>q.eq('sinh_vien_id',r.sinh_vien_id))
    if(!root.isConnected)return
    const review=!student&&r.trang_thai==='cho_duyet'
-   const image=r.anh_xem_truoc_base64
+   let image
+   if(review&&endpoint){
+    try{
+     const {data:{session}}=await db.auth.getSession()
+     if(session?.user.id!==userId)throw Error()
+     const res=await fetch(endpoint+'?review='+id,{headers:{Authorization:'Bearer '+session.access_token},
+      cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000)})
+     if(res.ok)image=(await res.json()).image
+    }catch{image=null}
+    if(!root.isConnected)return
+   }
    dialog.innerHTML=`<form><section><h2>Yêu cầu #${id}</h2><button type="button" id="faceClose">Đóng</button></section>
     <b>${esc(name(r.sinh_vien_id))}</b>
     ${student?'':'<div>Lớp · '+esc(groups.map(g=>g.lophoc?.ten_lop).filter(Boolean).join(', ')||'Chưa có lớp trong phạm vi xem')+'</div>'}
@@ -171,7 +201,7 @@ export function faces({student,admin,userId,esc,notice}){
     ${r.ghi_chu_sinh_vien?'<div>Ghi chú · '+esc(r.ghi_chu_sinh_vien)+'</div>':''}
     ${r.duyet_luc?'<div>Đã xử lý · '+stamp(r.duyet_luc)+'</div>':''}
     ${r.ly_do_duyet?'<div>Phản hồi · '+esc(r.ly_do_duyet)+'</div>':''}
-    ${review?`<div id="facePreview">Không có ảnh đối chiếu hợp lệ.</div>
+    ${review?`<div id="facePreview">Không mở được ảnh. Kiểm tra quyền hoặc hạn 14 ngày của yêu cầu.</div>
     <label>Phản hồi cho sinh viên<input name="reason" maxlength="500" placeholder="Từ chối cần ít nhất 5 ký tự"></label>
     <label class="faceConfirm"><input type="checkbox" name="verified" disabled>Tôi đã đối chiếu đúng sinh viên và xác nhận kích hoạt mẫu mới.</label>
     <div role="alert"></div><section><button type="button" value="tu_choi">Từ chối</button>

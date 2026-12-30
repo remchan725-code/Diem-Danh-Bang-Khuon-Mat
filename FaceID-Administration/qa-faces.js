@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 
-export async function testFaces({page,sql,login,authUrl,photo:realPhoto}){
+export async function testFaces({page,sql,login,authUrl,photo:realPhoto,gatewayKey}){
  const errors=[]
  page.on('pageerror',e=>errors.push(e.message))
  page.setDefaultTimeout(realPhoto?45000:10000)
  const jpg=await page.evaluate(()=>document.createElement('canvas').toDataURL('image/jpeg'))
- const fixture=id=>`INSERT INTO yeucaudangkykhuonmat(sinh_vien_id,so_anh,vector_version,vector_tho_tam,vector_khuon_mat_tam,anh_xem_truoc_base64,ghi_chu_sinh_vien)
- VALUES (${id},1,'qa',array_fill(0.01::real,ARRAY[512])::vector,decode('01','hex'),'${jpg}','<b>QA</b>');`
+ const fixture=id=>`INSERT INTO yeucaudangkykhuonmat(sinh_vien_id,so_anh,vector_version,vector_khuon_mat_tam,anh_xem_truoc_base64,ghi_chu_sinh_vien)
+ VALUES (${id},1,'qa',decode('01','hex'),'v1:'||repeat('A',64),'<b>QA</b>');`
  sql(`INSERT INTO nguoidunghethong(user_id,email,ho_ten,vai_tro)
  SELECT id,email,'An','sinh_vien' FROM auth.users WHERE email='student@example.com';
  UPDATE sinhvien SET user_id=(SELECT id FROM auth.users WHERE email='student@example.com') WHERE id=1;
@@ -21,6 +21,20 @@ export async function testFaces({page,sql,login,authUrl,photo:realPhoto}){
   RAISE EXCEPTION 'unexpected success';
  END $$;`)
  deny('teacher',1)
+ function denyPreview(role,id,secret){
+  sql(`BEGIN;
+   SELECT set_config('request.jwt.claims',json_build_object('sub',id)::text,true)
+   FROM auth.users WHERE email='${role}@example.com';
+   SET LOCAL ROLE authenticated;
+   SET LOCAL "request.headers"='{"x-face-submit":"${secret}"}';
+   DO $$ BEGIN
+     BEGIN
+       PERFORM face_review_data(${id});
+     EXCEPTION WHEN insufficient_privilege THEN RETURN;
+     END;
+     RAISE EXCEPTION 'Unexpected preview access';
+   END $$; ROLLBACK;`)
+ }
  if(process.argv.includes('--serverless')){
   sql(`BEGIN;
    SELECT set_config('request.jwt.claims',json_build_object('sub',id)::text,true)
@@ -28,7 +42,7 @@ export async function testFaces({page,sql,login,authUrl,photo:realPhoto}){
    SET LOCAL ROLE authenticated;
    DO $$ BEGIN
      BEGIN
-       PERFORM face_submission_create(1,'',1,array_fill(0.01::real,ARRAY[512]),0.96,'data:image/jpeg;base64,eA==',repeat('ab',300));
+       PERFORM face_submission_create(1,'',1,0.96,'v1:'||repeat('A',64),repeat('ab',2828));
      EXCEPTION WHEN insufficient_privilege THEN RETURN;
      END;
      RAISE EXCEPTION 'Direct submission was allowed';
@@ -49,6 +63,7 @@ export async function testFaces({page,sql,login,authUrl,photo:realPhoto}){
   sql(fixture(1))
   await route.fulfill({json:{trang_thai:'cho_duyet'}})
  })
+ if(!realPhoto)await page.route('**/api/v1/yeu-cau-khuon-mat?review=*',route=>route.fulfill({json:{image:jpg}}))
  async function open(role){
   await login(role)
   await page.click('#faces')
@@ -68,8 +83,8 @@ export async function testFaces({page,sql,login,authUrl,photo:realPhoto}){
   await page.click('#faceForm [type=submit]')
   await page.waitForSelector('#faceList .cho_duyet')
   if(realPhoto)assert.equal(sql(`SELECT count(*) FROM yeucaudangkykhuonmat WHERE sinh_vien_id=1
-   AND trang_thai='cho_duyet' AND vector_dims(vector_tho_tam)=512 AND vector_khuon_mat_tam IS NOT NULL
-   AND confidence_trung_binh>=0.9 AND anh_xem_truoc_base64 IS NOT NULL`),'1')
+   AND trang_thai='cho_duyet' AND vector_tho_tam IS NULL AND vector_khuon_mat_tam IS NOT NULL
+   AND confidence_trung_binh>=0.9 AND anh_xem_truoc_base64 LIKE 'v1:%'`),'1')
   assert.equal(await page.locator('#faceForm').count(),0)
  }
  await page.setViewportSize({width:375,height:812})
@@ -85,10 +100,22 @@ export async function testFaces({page,sql,login,authUrl,photo:realPhoto}){
  await page.click('#openCamera')
  await page.waitForFunction(()=>document.querySelector('#faceForm video').videoWidth>0)
  await page.click('#takePhoto')
- await page.waitForFunction(()=>document.querySelector('[type=file]').files.length===1)
- await page.click('#faces')
+ await page.waitForSelector('#capturedPhoto canvas')
+ assert.equal(await page.evaluate(()=>document.querySelector('[type=file]').files[0].type),'image/png')
+ await page.click('#clearPhotos')
+ assert.equal(await page.evaluate(()=>document.querySelector('[type=file]').files.length),0)
+ await page.click('#takePhoto')
+ await page.waitForSelector('#capturedPhoto canvas')
+ if(process.argv.includes('--synthetic')||!realPhoto){
+  await page.fill('#faceForm [name=ghi_chu]','QA')
+  await page.check('#faceForm [type=checkbox]')
+  await page.click('#faceForm [type=submit]')
+  await page.waitForSelector('#faceList .cho_duyet')
+ }else{
+  await page.click('#faces')
+  await send()
+ }
  await page.waitForFunction(()=>window.qaStream.getTracks()[0].readyState==='ended')
- await send()
  assert.equal(await page.locator('[data-request]').count(),1)
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
  await page.click('[data-request="2"]')
@@ -96,6 +123,11 @@ export async function testFaces({page,sql,login,authUrl,photo:realPhoto}){
  assert.equal(await page.locator('.faces dialog img,.faces dialog [value=da_duyet]').count(),0)
  await page.click('#faceClose')
  deny('student',2)
+ denyPreview('admin',2,'wrong-gateway')
+ if(gatewayKey){
+  denyPreview('student',2,gatewayKey)
+  denyPreview('teacher',1,gatewayKey)
+ }
  deny('admin',2,'ab')
  await logout()
  await open('teacher')
@@ -128,7 +160,7 @@ export async function testFaces({page,sql,login,authUrl,photo:realPhoto}){
  await page.check('[name=verified]')
  await page.click('button[value=da_duyet]')
  await page.waitForSelector('#faceList p')
- assert.equal(sql('SELECT count(*) FROM sinhvien WHERE id=1 AND vector_tho IS NOT NULL AND vector_khuon_mat IS NOT NULL'),'1')
+ assert.equal(sql('SELECT count(*) FROM sinhvien WHERE id=1 AND vector_tho IS NULL AND vector_khuon_mat IS NOT NULL'),'1')
  assert.equal(sql('SELECT count(*) FROM yeucaudangkykhuonmat WHERE id IN (2,3) AND anh_xem_truoc_base64 IS NULL AND vector_tho_tam IS NULL AND vector_khuon_mat_tam IS NULL'),'2')
  assert.equal(sql("SELECT count(*) FROM nhatkyquantri WHERE hanh_dong IN ('DUYET_KHUON_MAT_SV','TU_CHOI_KHUON_MAT_SV')"),'2')
  assert.equal(calls,2)
@@ -139,6 +171,20 @@ export async function testFaces({page,sql,login,authUrl,photo:realPhoto}){
  await page.check('#faceForm [type=checkbox]')
  await page.click('#faceForm [type=submit]')
  assert.match(await page.innerText('#faceForm [role=alert]'),/5 ký tự/)
+ assert.equal(sql("SELECT has_column_privilege('authenticated','yeucaudangkykhuonmat','anh_xem_truoc_base64','select')"),'f')
+ if(realPhoto)assert.equal(sql("SELECT count(*) FROM nhatkyquantri WHERE hanh_dong='XEM_ANH_DOI_CHIEU'"),'2')
+ sql("UPDATE yeucaudangkykhuonmat SET tao_luc=now()-interval '15 days' WHERE id=1")
+ if(gatewayKey)denyPreview('admin',1,gatewayKey)
+ deny('admin',1)
+ assert.equal(sql("SELECT face_private.expire_requests()"),'1')
+ assert.equal(sql("SELECT face_private.expire_requests()"),'0')
+ assert.equal(sql("SELECT count(*) FROM sinhvien WHERE vector_khuon_mat IS NOT NULL"),'1')
+ page.once('dialog',d=>d.accept())
+ await page.click('#faceRevoke')
+ await page.waitForSelector('#faceRevoke',{state:'detached'})
+ await page.waitForSelector('#faceForm')
+ assert.equal(sql('SELECT count(*) FROM sinhvien WHERE vector_khuon_mat IS NOT NULL'),'0')
+ assert.equal(sql("SELECT count(*) FROM nhatkyquantri WHERE hanh_dong='THU_HOI_MAU'"),'1')
  assert.deepEqual(errors,[])
  console.log('Face requests, role scope, review, cleanup and audit OK')
 }

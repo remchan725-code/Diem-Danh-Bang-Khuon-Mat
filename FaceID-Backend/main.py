@@ -14,7 +14,10 @@ from psycopg2 import errors as pg_errors
 #Cần import thư viện psycopg2 và module errors để phân loại lỗi PostgreSQL cụ thể
  
 import ai_core_client
-import crypto_utils
+from biometrics import KeyRing, nearest
+from fastapi import Depends
+from fastapi.responses import JSONResponse
+from teacher_auth import _verify_supabase_uid
 from db import get_connection
 from teacher_auth import AdminDep, StudentDep, TeacherDep
 from liveness import HeadChallenge, pad_threshold, passes_pad
@@ -38,9 +41,6 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
  
-# Key thật PHẢI nạp từ biến môi trường (xem SETUP.md). Fallback ở đây chỉ để
-# server chạy được ngay lúc demo/test, không dùng khi triển khai thật.
-FERNET_KEY = os.getenv("FERNET_KEY", crypto_utils.generate_key())
  
 # Cosine distance càng nhỏ càng giống (0 = giống hệt, 2 = đối lập hoàn toàn).
 # Ngưỡng 0.4 là điểm khởi đầu hợp lý cho embedding ArcFace — CẦN tinh chỉnh lại
@@ -126,9 +126,9 @@ async def dang_ky_sinh_vien(
         cur.execute(
             """
             INSERT INTO SinhVien
-                (ma_sv, ho_ten, lop_id, khoa, vector_tho, vector_khuon_mat,
+                (ma_sv, ho_ten, lop_id, khoa, vector_khuon_mat,
                  vector_version, vector_updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+            VALUES (%s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
             RETURNING id
             """,
             (
@@ -136,7 +136,6 @@ async def dang_ky_sinh_vien(
                 ho_ten_clean,
                 lop_id,
                 khoa_clean,
-                vector,
                 vector_khuon_mat_ma_hoa,
                 MODEL_VERSION,
             ),
@@ -220,8 +219,36 @@ async def tao_template_tu_anh(anh: list[UploadFile]) -> tuple[np.ndarray, bytes,
     if not np.isfinite(norm) or norm == 0:
         raise HTTPException(400, "Không thể tạo template khuôn mặt từ các ảnh đã gửi")
     vector = (vector / norm).astype(np.float32)
-    encrypted = crypto_utils.encrypt_vector(vector.tolist(), FERNET_KEY)
+    try:
+        encrypted = KeyRing().seal(vector)
+    except ValueError:
+        raise HTTPException(503, "Không thể bảo vệ mẫu khuôn mặt") from None
     return vector, encrypted, float(np.mean(confidences)), first_raw
+
+
+@app.get("/api/v1/yeu-cau-khuon-mat")
+def review_photo(review: int, uid: str = Depends(_verify_supabase_uid)):
+    with closing(get_connection()) as conn, conn, conn.cursor() as cur:
+        cur.execute("""
+            SELECT r.sinh_vien_id,r.anh_xem_truoc_base64,r.vector_khuon_mat_tam
+            FROM YeuCauDangKyKhuonMat r JOIN NguoiDungHeThong u ON u.user_id=%s
+            WHERE r.id=%s AND r.trang_thai='cho_duyet' AND r.tao_luc>now()-interval '14 days'
+              AND u.is_active AND (u.vai_tro='dev_admin' OR (u.vai_tro='giang_vien' AND EXISTS (
+                SELECT FROM PhanCongGiangVien p JOIN LopHoc_SinhVien ls USING(lop_id)
+                WHERE p.giang_vien_id=u.user_id AND ls.sinh_vien_id=r.sinh_vien_id)))
+            FOR SHARE OF r
+        """, (uid, review))
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(403, "Không thể xem yêu cầu")
+        try:
+            ring = KeyRing()
+            ring.open(row[2])
+            image = ring.read_preview(row[1], row[0], row[2])
+        except ValueError:
+            raise HTTPException(503, "Không thể mở ảnh đối chiếu") from None
+        _ghi_nhat_ky_quan_tri(cur, uid, "XEM_ANH_DOI_CHIEU", "YeuCauDangKyKhuonMat", str(review))
+        return JSONResponse({"image": image}, headers={"Cache-Control": "private, no-store"})
 
 
 @app.post("/api/v1/yeu-cau-khuon-mat")
@@ -236,24 +263,26 @@ async def nop_yeu_cau_khuon_mat(
         raise HTTPException(403, "Bạn chỉ được nộp mẫu khuôn mặt cho hồ sơ của chính mình")
 
     vector, encrypted, confidence, first_raw = await tao_template_tu_anh(anh)
-    preview_b64 = _tao_anh_xem_truoc_base64(first_raw)
     conn = get_connection()
     try:
         cur = conn.cursor()
         sv = student.require_own_profile(cur, sinh_vien_id)
         if sv[2] and len((ghi_chu or "").strip()) < 5:
             raise HTTPException(400, "Cần ghi lý do cập nhật mẫu ít nhất 5 ký tự")
+        try:
+            preview_b64 = KeyRing().preview(_tao_anh_xem_truoc_base64(first_raw), sinh_vien_id, encrypted)
+        except ValueError:
+            raise HTTPException(400, "Không thể tạo ảnh đối chiếu") from None
         cur.execute(
             """
             INSERT INTO YeuCauDangKyKhuonMat
-                (sinh_vien_id, vector_tho_tam, vector_khuon_mat_tam, vector_version,
+                (sinh_vien_id, vector_khuon_mat_tam, vector_version,
                  so_anh, confidence_trung_binh, anh_xem_truoc_base64, ghi_chu_sinh_vien, trang_thai)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'cho_duyet')
+            VALUES (%s, %s, %s, %s, %s, %s, %s, 'cho_duyet')
             RETURNING id, tao_luc
             """,
             (
                 sinh_vien_id,
-                vector,
                 encrypted,
                 MODEL_VERSION,
                 len(anh),
@@ -383,10 +412,10 @@ async def cap_nhat_khuon_mat(
         admin.require_active(cur)
         cur.execute(
             """UPDATE SinhVien
-               SET vector_tho = %s, vector_khuon_mat = %s,
+               SET vector_tho = NULL, vector_khuon_mat = %s,
                    vector_version = %s, vector_updated_at = CURRENT_TIMESTAMP
                WHERE id = %s RETURNING id""",
-            (vector, encrypted, MODEL_VERSION, sinh_vien_id),
+            (encrypted, MODEL_VERSION, sinh_vien_id),
         )
         if cur.fetchone() is None:
             raise HTTPException(404, "Không tìm thấy sinh viên")
@@ -537,14 +566,14 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
                 if not face.get("error_code") and not passes_pad(face.get("pad_real"), PAD_THRESHOLD):
                     face.update(error_code="khong_dat_pad",
                                 message="Chưa xác nhận được người thật. Vui lòng thử lại trực tiếp.")
-    except ValueError as e:
+    except ValueError:
         # AI trả về lỗi dữ liệu ảnh (base64 hỏng, format sai)
-        raise HTTPException(status_code=400, detail=f"Ảnh không hợp lệ: {e}")
-    except RuntimeError as e:
+        raise HTTPException(status_code=400, detail="Ảnh không hợp lệ") from None
+    except RuntimeError:
         # AI model chưa load, GPU lỗi, timeout...
-        raise HTTPException(status_code=503, detail=f"AI service lỗi: {e}")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Lỗi không xác định từ AI: {e}")
+        raise HTTPException(status_code=503, detail="AI service lỗi") from None
+    except Exception:
+        raise HTTPException(status_code=500, detail="Lỗi không xác định từ AI") from None
     if not faces:
         return {"so_mat_thay": 0, "ket_qua": []}
     conn = get_connection()
@@ -570,47 +599,23 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
         all_vectors = [np.array(face["vector"], dtype=np.float32) for face in faces
                        if not face.get("error_code")]
 
-        # --- Batch query: tìm top-1 match cho TẤT CẢ faces trong 1 lệnh SQL ---
-        # Sử dụng UNNEST + LATERAL để tránh N+1 query
-        cur.execute(
-            """
-            WITH face_vecs AS (
-                SELECT
-                    idx AS face_idx,
-                    vec
-                FROM unnest(%s::vector[]) WITH ORDINALITY AS t(vec, idx)
-            )
-            SELECT
-                fv.face_idx,
-                sv.id,
-                sv.ho_ten,
-                fv.vec <=> sv.vector_tho AS khoang_cach
-            FROM face_vecs fv
-            CROSS JOIN LATERAL (
-                SELECT id, ho_ten, vector_tho
-                FROM SinhVien sv_inner
-                WHERE sv_inner.vector_tho IS NOT NULL
-                  AND (
-                    sv_inner.lop_id = (SELECT lop_id FROM CaHoc WHERE id = %s)
-                    OR EXISTS (
-                        SELECT 1 FROM LopHoc_SinhVien ls
-                        WHERE ls.sinh_vien_id = sv_inner.id
-                          AND ls.lop_id = (SELECT lop_id FROM CaHoc WHERE id = %s)
-                    )
-                  )
-                ORDER BY sv_inner.vector_tho <=> fv.vec
-                LIMIT 1
-            ) sv
-            ORDER BY fv.face_idx
-            """,
-            (all_vectors, payload.ca_hoc_id, payload.ca_hoc_id),
-        )
-        #Trả về sớm, tránh query DB vô ích khi không có khuôn mặt nàos
-        rows = cur.fetchall()
-        # rows: [(face_idx, sinh_vien_id, ho_ten, khoang_cach), ...]
-
-        # Map kết quả theo thứ tự face
-        match_map = {r[0]: (r[1], r[2], r[3]) for r in rows}
+        match_map = {}
+        if all_vectors:
+            cur.execute("""
+                SELECT s.id,s.ho_ten,s.vector_khuon_mat,s.vector_version
+                FROM SinhVien s JOIN CaHoc c ON c.id=%s
+                WHERE s.vector_khuon_mat IS NOT NULL
+                  AND (s.lop_id=c.lop_id OR EXISTS (
+                    SELECT FROM LopHoc_SinhVien ls WHERE ls.sinh_vien_id=s.id AND ls.lop_id=c.lop_id))
+                ORDER BY s.id FOR SHARE OF s
+            """, (payload.ca_hoc_id,))
+            gallery = cur.fetchall()
+            _ghi_nhat_ky_quan_tri(cur, teacher.uid, "DOI_CHIEU_MAU", "CaHoc",
+                                  str(payload.ca_hoc_id), {"so_mau": len(gallery)})
+            try:
+                match_map = nearest(all_vectors, gallery, MODEL_VERSION)
+            except ValueError:
+                raise HTTPException(503, "Không thể mở bộ mẫu điểm danh của lớp") from None
 
         # ---------- Bước 3: Xử lý từng khuôn mặt ----------
         vector_index = 0
@@ -624,7 +629,7 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
                 ket_qua.append({"nhan_dien": False, "ket_qua": code, "bbox": face["bbox"],
                                 "khoang_cach": None, "message": face.get("message")})
                 continue
-            vector_index += 1  # WITH ORDINALITY only numbers accepted vectors.
+            vector_index += 1
             match = match_map.get(vector_index)
 
             if match is None:
@@ -716,18 +721,18 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
 
         conn.commit()
 
-    except pg_errors.OperationalError as e:
+    except pg_errors.OperationalError:
         # Mất kết nối DB, timeout, server down
         conn.rollback()
-        raise HTTPException(status_code=503, detail=f"Database khong san sang: {e}")
-    except pg_errors.IntegrityError as e:
+        raise HTTPException(status_code=503, detail="Database khong san sang") from None
+    except pg_errors.IntegrityError:
         # Vi phạm constraint (NOT NULL, CHECK, ...)
         conn.rollback()
-        raise HTTPException(status_code=400, detail=f"Loi du lieu: {e}")
-    except psycopg2.Error as e:
+        raise HTTPException(status_code=400, detail="Loi du lieu") from None
+    except psycopg2.Error:
         # Lỗi PostgreSQL chung
         conn.rollback()
-        raise HTTPException(status_code=500, detail=f"Loi database: {e}")
+        raise HTTPException(status_code=500, detail="Loi database") from None
     finally:
         conn.close()
 

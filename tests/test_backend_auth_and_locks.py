@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 import io
 import os
+from cryptography.fernet import Fernet
 import sys
 import unittest
 from pathlib import Path
@@ -73,6 +74,7 @@ class _FakeConn:
 
 class BackendProfileAuthTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, FERNET_KEY=Fernet.generate_key().decode()))
         self.client = TestClient(main.app)
         self.addCleanup(self.client.close)
         self.addCleanup(main.app.dependency_overrides.clear)
@@ -85,7 +87,10 @@ class BackendProfileAuthTests(unittest.TestCase):
         )
 
     def _dummy_file(self):
-        return [("anh", ("face.jpg", io.BytesIO(b"fake-jpg"), "image/jpeg"))]
+        import cv2
+        import numpy as np
+        raw = cv2.imencode(".jpg", np.zeros((32, 32, 3), np.uint8))[1].tobytes()
+        return [("anh", ("face.jpg", io.BytesIO(raw), "image/jpeg"))]
 
     def test_four_profile_and_face_routes_reject_unauthenticated_requests(self):
         with patch("main.ai_core_client.register_face") as ai_mock, \

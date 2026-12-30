@@ -38,6 +38,48 @@ class WebFaceQuality(unittest.TestCase):
                     engine.detect(np.full_like(self.image, value), None)
                 locate.assert_called_once()
 
+    def test_landscape_retry_preserves_full_frame_coordinates(self):
+        detector = Mock()
+        detector.get_inputs.return_value = [Mock()]
+        outputs = [np.zeros((12800, 1)), np.zeros(1), np.zeros(1),
+                   np.full((12800, 4), 10.), None, None, np.zeros((12800, 10))]
+        scores = outputs[0].copy()
+        scores[2*(40*80+40)] = .96
+        detector.run.side_effect = [outputs, [scores, *outputs[1:]]]
+        wide = np.zeros((720, 1280, 3), dtype=np.uint8)
+        box, points, score = engine.locate(wide, detector)
+        np.testing.assert_allclose(box, [480, 200, 320, 320])
+        np.testing.assert_allclose(points[0], [640, 360])
+        self.assertEqual(score, .96)
+
+    def test_distinct_face_not_merged_with_nested_detection(self):
+        detector = Mock()
+        detector.get_inputs.return_value = [Mock()]
+        idx = 2*(40*80+40)
+        scores = np.zeros((12800, 1))
+        scores[idx:idx+2, 0] = [.96, .78]
+        boxes = np.full((12800, 4), 10.)
+        boxes[idx+1] = 5.
+        points = np.zeros((12800, 10))
+        points[idx:idx+2] = [-2,-2,2,-2,0,0,-2,2,2,2]
+        detector.run.return_value = [scores, np.zeros(1), np.zeros(1), boxes, None, None, points]
+        self.assertEqual(engine.locate(self.image, detector)[2], .96)
+        points[idx+1] += 2
+        with self.assertRaisesRegex(engine.PhotoError, "nhiều"):
+            engine.locate(self.image, detector)
+
+    def test_wide_webcam_confidence_retry_keeps_threshold(self):
+        for score in (.88, .91):
+            results = [(self.box, self.points, .82),
+                       (np.array([268., 256., 104., 128.]), self.points, score)]
+            with patch.object(engine, "locate", side_effect=results):
+                wide = np.tile(self.image, (1, 2, 1))
+                if score < .9:
+                    with self.assertRaises(engine.PhotoError):
+                        engine.detect(wide, None)
+                else:
+                    self.assertEqual(engine.detect(wide, None)[1], score)
+
     def test_face_count_never_retried(self):
         for count, reason in [(0, "Không tìm thấy"), (2, "nhiều")]:
             detector = Mock()
