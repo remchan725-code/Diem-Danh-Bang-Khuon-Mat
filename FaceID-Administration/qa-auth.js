@@ -30,11 +30,12 @@ async function ready(check){
 function endpoint(id,port){
  return 'http://'+docker('port',id,String(port))
 }
-const realAI=process.argv.includes('--ai')
+const synthetic=process.argv.includes('--synthetic')
+const realAI=process.argv.includes('--ai')||synthetic
 const gatewayKey=process.argv.includes('--serverless')?randomUUID():''
-const photo=realAI?readFileSync(process.env.FACEID_QA_IMAGE):null
+const photo=synthetic?Buffer.from('synthetic'):realAI?readFileSync(process.env.FACEID_QA_IMAGE):null
 const preview=process.argv.includes('--preview')
-if(preview&&(!realAI||!process.argv.includes('--faces')))throw Error('Preview requires face AI QA')
+if(preview&&(synthetic||!realAI||!process.argv.includes('--faces')))throw Error('Preview requires face AI QA')
 let browser,server,stack,closeGateway
 docker('network','create',net)
 try{
@@ -77,8 +78,11 @@ try{
  INSERT INTO dotdiemdanh(ca_hoc_id,loai,trang_thai,dong_luc) VALUES (1,'dau_gio','dong',now()),(1,'cuoi_gio','dong',now());
  INSERT INTO lichsudiemdanh(ca_hoc_id,sinh_vien_id,trang_thai,dau_gio,cuoi_gio) VALUES(1,1,'co_mat',true,true);
  UPDATE cauhinhquyengiangvien SET cho_phep_chinh_sua_diem_danh=true,cho_phep_doi_ca=false;`)
- if(gatewayKey)sql(String.raw`\i /schema/face_submit.sql
- INSERT INTO face_private.gateway(digest) VALUES(sha256(convert_to('${gatewayKey}','UTF8')));`)
+ if(process.argv.includes('--faces'))sql(String.raw`\i /schema/face_submit.sql
+ BEGIN;
+ \i /schema/biometric_privacy.sql
+ COMMIT;
+ INSERT INTO face_private.gateway(digest) VALUES(sha256(convert_to('${gatewayKey||randomUUID()}','UTF8')));`)
  const rest=start('rest','postgrest/postgrest:v12.2.12',{
  PGRST_DB_URI:'postgres://gateway:'+password+'@db:5432/postgres',PGRST_DB_SCHEMAS:'public',
  PGRST_DB_ANON_ROLE:'anon',PGRST_JWT_SECRET:secret},['-p','127.0.0.1::3000'])
@@ -100,7 +104,7 @@ try{
  if(realAI){
   const ports=[authUrl,endpoint(pg,5432),server.resolvedUrls.local[0]].map(url=>new URL(url).port)
   stack=spawn(python,['-u','../tests/face_stack.py',...ports],{
-   env:{...process.env,QA_FACE_SUBMIT:gatewayKey,DB_PASSWORD:password,PYTHONIOENCODING:'utf-8'},windowsHide:true,stdio:['pipe','pipe','inherit']
+   env:{...process.env,QA_SYNTHETIC:synthetic?'1':'',QA_FACE_SUBMIT:gatewayKey,DB_PASSWORD:password,PYTHONIOENCODING:'utf-8'},windowsHide:true,stdio:['pipe','pipe','inherit']
   })
   const api=await new Promise((resolve,reject)=>{
    const timer=setTimeout(()=>reject(Error('AI startup timeout')),120000)
@@ -149,7 +153,7 @@ try{
  if(!preview)await page.goto(server.resolvedUrls.local[0])
  if(process.argv.includes('--faces')){
   const {testFaces}=await import('./qa-faces.js')
-  await testFaces({page,sql,login,authUrl,photo})
+  await testFaces({page,sql,login,authUrl,photo,gatewayKey})
  }else if(process.argv.includes('--load')){
   const {measureReports}=await import('./qa-load.js')
   await measureReports({page,sql,password,report,file})
@@ -326,7 +330,7 @@ try{
   await page.waitForSelector('.teacherRow')
  }
  await page.click('#linkTeacher')
- await page.fill('[name=p_user_id]',uid)
+ await page.fill('[name=p_email]','SECOND@example.com')
  await page.fill('[name=p_ho_ten]','Đức Anh')
  await submitTeacher()
  await page.fill('.faculty input','duc anh')
@@ -495,10 +499,10 @@ try{
  await page.selectOption('[name=p_student_id]','1')
  await page.check('#accountForm [type=checkbox]')
  await page.fill('[name=p_email]','wrong@example.com')
- const invalidLink=page.waitForResponse(r=>r.url().endsWith('/rpc/rpc_quan_ly_tai_khoan'))
+ const invalidLink=page.waitForResponse(r=>r.url().endsWith('/rpc/rpc_lien_ket_email'))
  await page.click('#accountForm .primary')
  assert.equal((await invalidLink).status(),422)
- await page.locator('#accountForm small').filter({hasText:'UUID'}).waitFor()
+ await page.locator('#accountForm small').filter({hasText:'Email'}).waitFor()
  assert.equal(sql('select count(user_id) from sinhvien where id=1'),'0')
  await page.fill('[name=p_email]','student@example.com')
  await page.click('#accountForm .primary')
@@ -516,7 +520,7 @@ try{
  const peerId=sql("select id from sinhvien where ma_sv='PEER'")
  await page.setViewportSize({width:375,height:800})
  await page.click('#linkStudent')
- await page.fill('[name=p_user_id]',peer)
+ assert.equal(await page.locator('[name=p_user_id]').count(),0)
  await page.fill('[name=p_email]','peer@example.com')
  await page.selectOption('[name=p_student_id]',peerId)
  await page.check('#accountForm [type=checkbox]')
@@ -568,6 +572,12 @@ try{
    PERFORM rpc_quan_ly_tai_khoan('LIEN_KET_SV','${student}',2,'student@example.com');
    RAISE EXCEPTION 'Duplicate link accepted';
  EXCEPTION WHEN unique_violation THEN NULL; END $$`)
+ for(const actor of [student,uid]){
+  asUser(actor,`DO $$ BEGIN
+    PERFORM rpc_lien_ket_email('missing@example.com',1);
+    RAISE EXCEPTION 'Email lookup allowed';
+   EXCEPTION WHEN insufficient_privilege THEN NULL; END $$`)
+ }
  for(const actor of [student,uid,admin]){
   asUser(actor,`DO $$ BEGIN
     PERFORM rpc_quan_ly_tai_khoan('KHOA_TK','${admin}');

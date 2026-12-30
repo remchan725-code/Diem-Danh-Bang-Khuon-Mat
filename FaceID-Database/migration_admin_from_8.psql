@@ -96,6 +96,7 @@ GRANT SELECT ON public.v_sinh_vien_an_toan, public.v_yeu_cau_khuon_mat_an_toan T
 \ir session_admin.sql
 \ir teacher_permissions.sql
 \ir account_admin.sql
+\ir link_auth_email.sql
 \ir admin_audit.sql
 \ir audit_scope.sql
 COMMIT;

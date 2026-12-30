@@ -46,7 +46,7 @@ class _FakeAttendanceCursor:
             self._next_fetchone = (1,)
         elif "from dotdiemdanh" in normalized:
             self._next_fetchone = (10,)
-        elif "with face_vecs" in normalized:
+        elif "s.vector_khuon_mat" in normalized:
             self._next_fetchall = list(self.match_rows)
         elif "from hangchodiemdanh" in normalized:
             self._next_fetchone = (1,) if self.queue_inserts else None
@@ -136,6 +136,10 @@ class AttendanceEdgeCaseTests(unittest.TestCase):
                 self.assertIsNone(cursor.audit_params[-1][5])
 
     def setUp(self):
+        # Preserve exact boundary distances in these queue/PAD unit tests.
+        # The real matcher and encrypted gallery are exercised in test_teacher_auth.
+        self.enterContext(patch("main.nearest", side_effect=lambda probes, rows, version:
+                                {idx: (sid, name, distance) for idx, sid, name, distance in rows}))
         self.client = TestClient(main.app)
         self.addCleanup(self.client.close)
         main.app.dependency_overrides[current_teacher] = lambda: Teacher(

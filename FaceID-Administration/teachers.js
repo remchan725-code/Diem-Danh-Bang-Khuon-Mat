@@ -66,7 +66,7 @@ export async function teachers(ctx,term=''){
   const assigning=action==='PHAN_CONG'||action==='THU_HOI'
   const options=assigning?classes.filter(c=>assigned.get(t.user_id).has(c.id)===(action==='THU_HOI')):[]
   dialog.innerHTML=`<form><h2>${titles[action]}</h2>
-  ${linking?'<label>UUID từ Supabase Auth<input name="p_user_id" required maxlength="36" autocomplete="off"></label><div>Email được lấy từ tài khoản đã xác nhận. Thao tác này cấp quyền giảng viên.</div>':
+  ${linking?'<label>Email đã xác nhận<input type="email" name="p_email" required autocomplete="off"></label><div>Kiểm tra đúng địa chỉ email. Thao tác này cấp quyền giảng viên.</div>':
     `<div><b>${esc(t.ho_ten)}</b><br>${esc(t.email)}</div>`}
   ${linking||action==='SUA_GV'?`<label>Họ tên<input name="p_ho_ten" required maxlength="150" value="${esc(t?.ho_ten)}"></label>`:''}
   ${assigning?`<label>Lớp học<select required name="p_lop_id"><option value="">Chọn lớp</option>${options.map(c=>`<option value="${c.id}">${esc(c.ten_lop)} (#${c.id})</option>`).join('')}</select></label>`:''}
@@ -78,12 +78,12 @@ export async function teachers(ctx,term=''){
   dialog.oncancel=e=>{if(form.querySelector('.primary').disabled)e.preventDefault()}
   form.onsubmit=async e=>{
    e.preventDefault()
-   const params={p_action:action,p_user_id:t?.user_id}
+   const params=linking?{}:{p_action:action,p_user_id:t?.user_id}
    for(const [k,v] of new FormData(form))params[k]=k==='p_lop_id'?Number(v):v.trim()
    const controls=form.querySelectorAll('button,input,select')
    controls.forEach(c=>c.disabled=true)
    try{
-    const changed=await read(db.rpc('rpc_quan_ly_giang_vien',params))
+    const changed=await read(db.rpc(linking?'rpc_lien_ket_email':'rpc_quan_ly_giang_vien',params))
     if(typeof changed!=='boolean')throw Error()
     dialog.close()
     notice(changed?'Đã lưu thay đổi':'Dữ liệu không thay đổi')
@@ -91,7 +91,7 @@ export async function teachers(ctx,term=''){
    }catch(err){
     form.querySelector('small').textContent=({'42501':'Không có quyền thực hiện.','23505':'Tài khoản hoặc email đã được liên kết.',
      '23P01':'Giảng viên đã có ca trùng giờ ở lớp khác.','22P02':'UUID không đúng định dạng.','22023':'Kiểm tra họ tên, lớp và trạng thái tài khoản.',
-     P0002:'Kiểm tra UUID, vai trò và trạng thái xác nhận email.'})[err.code]||'Chưa xác minh được kết quả. Tải lại danh sách trước khi thử lại.'
+     PT422:'Email không tồn tại hoặc chưa được xác nhận.',P0002:'Kiểm tra tài khoản, vai trò và trạng thái xác nhận email.'})[err.code]||'Chưa xác minh được kết quả. Tải lại danh sách trước khi thử lại.'
    }finally{controls.forEach(c=>c.disabled=false)}
   }
   dialog.showModal()

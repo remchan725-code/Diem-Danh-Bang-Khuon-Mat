@@ -5,13 +5,13 @@ import sys
 from pathlib import Path
 
 import requests
-from cryptography.fernet import Fernet
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import face_engine as engine
+from biometric_keys import KeyRing
 import numpy as np
 
 app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
@@ -19,16 +19,38 @@ PATH = "/api/v1/yeu-cau-khuon-mat"
 PREVIEW = os.getenv("VERCEL_ENV") == "preview"
 DB = os.getenv("VITE_SUPABASE_URL", "").rstrip("/")
 PUBLISHABLE = os.getenv("VITE_SUPABASE_PUBLISHABLE_KEY", "")
-KEY = os.getenv("FERNET_KEY", "")
 SUBMIT = os.getenv("FACE_SUBMIT_SECRET", "")
 
 
 def configured():
-    return bool(DB.startswith("https://") and PUBLISHABLE and KEY and SUBMIT)
+    try:
+        KeyRing()
+    except ValueError:
+        return False
+    return bool(DB.startswith("https://") and PUBLISHABLE and SUBMIT)
 
 
 @app.get(PATH)
-def health():
+def health(request: Request, review: int | None = None):
+    token = request.headers.get("authorization", "")
+    headers = {"apikey": PUBLISHABLE, "Authorization": token}
+    if review is not None:
+        if not token.startswith("Bearer ") or not configured() or review <= 0:
+            raise HTTPException(403, "Không có quyền xem ảnh")
+        headers["x-face-submit"] = SUBMIT
+        response = rest("POST", "rpc/face_review_data", headers,
+                        {"p_request": review})
+        if response.status_code != 200:
+            raise HTTPException(403, "Không có quyền xem hoặc yêu cầu đã đóng")
+        try:
+            data = response.json()
+            ring = KeyRing()
+            cipher = bytes.fromhex(data["cipher"])
+            ring.open(cipher)
+            image = ring.read_preview(data["preview"], data["student"], cipher)
+        except (TypeError, KeyError, ValueError):
+            raise HTTPException(503, "Không thể mở mẫu đối chiếu") from None
+        return JSONResponse({"image": image}, headers={"Cache-Control": "private, no-store"})
     return JSONResponse({"service": "face-enrollment", "configured": configured(),
                          "preview": PREVIEW}, headers={"Cache-Control": "no-store"})
 
@@ -102,9 +124,11 @@ async def submit(request: Request):
     vector, score, preview = await run_in_threadpool(infer, images)
     if dry:
         return {"dry_run": True, "dimensions": vector.size, "confidence": score, "images": len(images)}
+    ring = KeyRing()
+    cipher = ring.seal(vector)
     body = {"p_student": owner["id"], "p_note": note, "p_count": len(images),
-            "p_vector": vector.tolist(), "p_score": score, "p_preview": preview,
-            "p_cipher": Fernet(KEY.encode()).encrypt(vector.tobytes()).hex()}
+            "p_score": score, "p_preview": ring.preview(preview, owner["id"], cipher),
+            "p_cipher": cipher.hex()}
     headers["x-face-submit"] = SUBMIT
     saved = await run_in_threadpool(rest, "POST", "rpc/face_submission_create", headers, body)
     if saved.status_code not in (200, 201):

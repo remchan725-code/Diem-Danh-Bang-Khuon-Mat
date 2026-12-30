@@ -72,13 +72,28 @@ class PhotoError(ValueError):
     """A public, actionable validation error without biometric data."""
 
 
-def locate(image, detector):
+def same_detection(first, second, boxes, landmarks):
+    # Keep genuinely different faces, even if their bounding boxes overlap.
+    a, b = (np.asarray(boxes[i]) for i in (first, second))
+    size = np.minimum(a[2:], b[2:]).min()
+    if size <= 0:
+        return False
+    overlap = np.minimum(a[:2]+a[2:], b[:2]+b[2:]) - np.maximum(a[:2], b[:2])
+    if np.maximum(overlap, 0).prod() < .8 * min(a[2:].prod(), b[2:].prod()):
+        return False
+    distance = np.linalg.norm(landmarks[first]-landmarks[second], axis=1)
+    return distance.max() <= .06 * size
+
+
+def locate(image, detector, *, centered=False):
     h, w = image.shape[:2]
     size = (int(w * 640 / max(h, w)), int(h * 640 / max(h, w)))
     if min(size) < 32:
         raise ValueError("Invalid proportions")
     canvas = np.zeros((640, 640, 3), np.uint8)
-    canvas[:size[1], :size[0]] = cv2.resize(image, size)
+    offset = (640 - np.array(size)) // 2 if centered else np.zeros(2, dtype=int)
+    ox, oy = offset
+    canvas[oy:oy+size[1], ox:ox+size[0]] = cv2.resize(image, size)
     blob = cv2.dnn.blobFromImage(canvas, 1 / 128, (640, 640), (127.5,) * 3, swapRB=True)
     out = detector.run(None, {detector.get_inputs()[0].name: blob})
     boxes, scores, landmarks = [], [], []
@@ -87,17 +102,22 @@ def locate(image, detector):
         for j in np.flatnonzero(out[i].ravel() >= 0.5):
             center = np.array([(j // 2) % width, (j // 2) // width]) * stride
             l, t, r, b = out[i + 3][j] * stride
-            boxes.append([center[0] - l, center[1] - t, l + r, t + b])
+            x, y = center - offset
+            if x+r <= 0 or y+b <= 0 or x-l >= size[0] or y-t >= size[1]:
+                continue  # Entirely in letterbox padding.
+            boxes.append([x - l, y - t, l + r, t + b])
             scores.append(float(out[i][j, 0]))
-            landmarks.append(out[i + 6][j].reshape(5, 2) * stride + center)
-    keep = cv2.dnn.NMSBoxes(boxes, scores, 0.49, 0.4)
+            landmarks.append(out[i + 6][j].reshape(5, 2) * stride + center - offset)
+    keep = np.asarray(cv2.dnn.NMSBoxes(boxes, scores, 0.49, 0.4)).reshape(-1)
     if not len(keep):
-        raise PhotoError("Không tìm thấy khuôn mặt. Hãy nhìn thẳng vào camera.")
-    if len(keep) > 1:
-        raise PhotoError("Phát hiện nhiều khuôn mặt. Hãy chọn ảnh chỉ có bạn.")
+        if not centered and w > h:
+            return locate(image, detector, centered=True)
+        raise PhotoError("Không tìm thấy khuôn mặt. Hãy đến gần camera, nhìn thẳng và bật đèn phía trước.")
     idx = keep[0]
-    scale = h / size[1]
-    return np.array(boxes[idx]) * scale, landmarks[idx] * scale, scores[idx]
+    if any(not same_detection(idx, other, boxes, landmarks) for other in keep[1:]):
+        raise PhotoError("Phát hiện nhiều khuôn mặt. Hãy kiểm tra người, ảnh hoặc màn hình phía sau và chụp lại.")
+    scale = np.array([w, h]) / size
+    return np.array(boxes[idx]) * np.tile(scale, 2), landmarks[idx] * scale, scores[idx]
 
 
 def detect(image, detector):
@@ -115,7 +135,7 @@ def detect(image, detector):
         raise PhotoError("Khuôn mặt bị mờ. Hãy giữ máy ổn định và lấy nét lại.")
     # Retry a single close-up at a standard face height. Quality and face
     # count above always use the original frame, never the smaller view.
-    if score < 0.9 and dy >= 0.4 * max(image.shape[:2]):
+    if score < 0.9 and dy >= 0.4 * image.shape[0]:
         factor = 128 / dy
         offset = 320 - (box[:2] + box[2:] / 2) * factor
         matrix = np.array([[factor, 0, offset[0]], [0, factor, offset[1]]])
@@ -131,7 +151,7 @@ def detect(image, detector):
         if area >= 0.7 * (dx * dy + second[2:].prod() - area):
             points, score = (landmarks - offset) / factor, confidence
     if score < 0.9:
-        raise PhotoError("Không xác định chắc chắn khuôn mặt. Hãy nhìn thẳng và để trọn mặt trong khung.")
+        raise PhotoError("Đã thấy một khuôn mặt nhưng chưa đủ rõ để xác nhận. Hãy nhìn thẳng, chỉnh ánh sáng và chụp lại.")
     return points, score
 
 

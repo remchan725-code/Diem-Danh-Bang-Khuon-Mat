@@ -48,8 +48,14 @@ def run():
         spec.loader.exec_module(module)
         # The Vite proxy to Docker PostgREST runs on HTTP loopback only.
         module.configured = lambda: True
+        if os.getenv("QA_SYNTHETIC") == "1":
+            import base64
+            import numpy as np
+            jpg = module.engine.cv2.imencode(".jpg", np.zeros((32, 32, 3), np.uint8))[1]
+            preview = "data:image/jpeg;base64," + base64.b64encode(jpg).decode()
+            module.infer = lambda _: (np.full(512, 512**-0.5, np.float32), .95, preview)
         module.app.add_middleware(CORSMiddleware, allow_origins=[os.environ["CORS_ALLOWED_ORIGINS"]],
-                                  allow_methods=["POST"], allow_headers=["Authorization", "Content-Type"])
+                                  allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
         print("QA_API=" + start(module.app), flush=True)
         sys.stdin.readline()
         return

@@ -28,7 +28,7 @@ export async function accounts(ctx,term=''){
  const available=students.filter(s=>!s.user_id)
  root.innerHTML=`<section><h1>Tài khoản</h1><button class="primary" id="linkStudent">Liên kết sinh viên</button></section>
  <details><summary>Hướng dẫn cấp tài khoản</summary>
- Mời người dùng trong Supabase Authentication → Users. Sau khi họ xác nhận email, đối chiếu danh tính và sao chép UUID.
+ Mời người dùng trong Supabase Authentication → Users. Sau khi họ xác nhận email, đối chiếu danh tính và nhập email.
  Với sinh viên, chọn hồ sơ có sẵn bên dưới. Với giảng viên, mở tab Giảng viên. Không yêu cầu người dùng gửi mật khẩu.</details>
  <div class="panel"><section><input type="search" aria-label="Tìm tài khoản" placeholder="Tên, email, vai trò hoặc mã SV"><b></b></section>
  <div id="accountList"></div></div>`
@@ -63,8 +63,7 @@ export async function accounts(ctx,term=''){
   const link=action==='LIEN_KET_SV'
   if(link&&!available.length)return notice('Chưa có hồ sơ trống. Hãy kiểm tra tab Sinh viên.')
   dialog.innerHTML=`<form id="accountForm"><h2>${actions[action]}</h2>
-   ${link?`<label>UUID Supabase Auth<input name="p_user_id" required maxlength="36" value="${esc(u?.user_id)}" ${u?'readonly':''}></label>
-   <label>Email đã xác nhận<input type="email" name="p_email" required value="${esc(u?.email)}"></label>
+   ${link?`<label>Email đã xác nhận<input type="email" name="p_email" required value="${esc(u?.email)}"></label>
    <label>Hồ sơ sinh viên<select name="p_student_id" required><option value="">Chọn mã và họ tên</option>
    ${available.map(s=>`<option value="${s.id}">${esc(s.ma_sv)} · ${esc(s.ho_ten)}</option>`).join('')}</select></label>
    <label><input type="checkbox" required> Tôi đã đối chiếu chủ tài khoản với hồ sơ này và xác nhận cấp quyền xem điểm danh cá nhân.</label>`:
@@ -78,11 +77,11 @@ export async function accounts(ctx,term=''){
   dialog.oncancel=e=>{if(cancel.disabled)e.preventDefault()}
   form.onsubmit=async e=>{
    e.preventDefault()
-   const params={p_action:action,p_user_id:u?.user_id}
+   const params=link?{p_expected_id:u?.user_id}:{p_action:action,p_user_id:u?.user_id}
    for(const [key,value] of new FormData(form))params[key]=key==='p_student_id'?Number(value):value.trim()
    for(const c of form.elements)c.disabled=true
    try{
-    const changed=await read(db.rpc('rpc_quan_ly_tai_khoan',params))
+    const changed=await read(db.rpc(link?'rpc_lien_ket_email':'rpc_quan_ly_tai_khoan',params))
     if(typeof changed!=='boolean')throw Error()
     dialog.close()
     notice(changed?'Đã lưu tài khoản':'Tài khoản không thay đổi')
@@ -94,7 +93,7 @@ export async function accounts(ctx,term=''){
      '22023':'Kiểm tra lại tên hiển thị.',
      '23505':'Hồ sơ, tài khoản hoặc email đã được liên kết. Tải lại danh sách.',
      PT409:'Kiểm tra vai trò, email và trạng thái hoạt động của tài khoản.',
-     PT422:'Kiểm tra UUID, email và tình trạng xác nhận trong Supabase Auth.',
+     PT422:'Email không khớp hoặc chưa được xác nhận. Kiểm tra lại tài khoản.',
      P0002:'Không tìm thấy tài khoản. Tải lại danh sách.'
     })[err.code]||'Chưa xác minh được kết quả. Chọn lại tab Tài khoản để kiểm tra.'
    }finally{for(const c of form.elements)c.disabled=false}

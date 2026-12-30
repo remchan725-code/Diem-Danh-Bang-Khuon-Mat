@@ -1,4 +1,5 @@
 import os
+from cryptography.fernet import Fernet
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -28,6 +29,7 @@ def identity(i):
 
 class TeacherTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, FERNET_KEY=Fernet.generate_key().decode()))
         self.client = TestClient(main.app)
         self.addCleanup(self.client.close)
         self.enterContext(patch.dict(os.environ, SUPABASE_URL="https://qa.invalid",
@@ -90,7 +92,9 @@ class TeacherTests(unittest.TestCase):
             cur.execute("INSERT INTO CaHoc(lop_id, ngay, gio_bat_dau, gio_ket_thuc) "
                         "SELECT id, CURRENT_DATE, '08:00', '09:00' FROM LopHoc ORDER BY id")
             cur.execute("INSERT INTO SinhVien(ma_sv, ho_ten, lop_id) VALUES ('QA1','A',1),('QA2','B',2)")
-            cur.execute("UPDATE SinhVien SET vector_tho = %s::vector", ([1.0] * 512,))
+            cur.execute("CREATE TABLE NhatKyQuanTri(nguoi_thuc_hien uuid,hanh_dong text,doi_tuong text,doi_tuong_id text,ly_do text,thong_tin_thay_doi jsonb)")
+            cur.execute("UPDATE SinhVien SET vector_khuon_mat=%s,vector_version=%s",
+                        (main.KeyRing().seal([1.] * 512), main.MODEL_VERSION))
         self.addCleanup(cleanup)
         self.db.side_effect = connect
         self.role_db.side_effect = connect
@@ -114,10 +118,11 @@ class TeacherTests(unittest.TestCase):
         self.enterContext(patch("main.head_challenge", None))
         with conn, conn.cursor() as cur:
             # The closest match overall belongs to class 2. Class 1 has two candidates.
-            cur.execute("UPDATE SinhVien SET vector_tho=%s::vector WHERE lop_id=2",
-                        ([-1.] * 512,))
-            cur.execute("INSERT INTO SinhVien(ma_sv,ho_ten,lop_id,vector_tho) "
-                        "VALUES ('QA3','C',1,%s::vector) RETURNING id", ([-1.] * 511 + [1.],))
+            cur.execute("UPDATE SinhVien SET vector_khuon_mat=%s WHERE lop_id=2",
+                        (main.KeyRing().seal([-1.] * 512),))
+            cur.execute("INSERT INTO SinhVien(ma_sv,ho_ten,lop_id,vector_khuon_mat,vector_version) "
+                        "VALUES ('QA3','C',1,%s,%s) RETURNING id",
+                        (main.KeyRing().seal([-1.] * 511 + [1.]), main.MODEL_VERSION))
             target = cur.fetchone()[0]
 
         ai = TestClient(core.app)

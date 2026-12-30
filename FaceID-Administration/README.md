@@ -139,9 +139,11 @@ RPC ghi hành động `CAP_NHAT_QUYEN_GV` kèm cấu hình trước và sau khi 
 Chạy `FaceID-Database/account_admin.sql` trong giao dịch sau `session_admin.sql` trên nền quản trị đã có. Migration tổng đã bao gồm tệp này. Trước khi triển khai, kiểm tra chính sách đăng ký công khai, quyền RLS và cấu hình email mời trên môi trường đích.
 
 1. Quản trị viên kiểm tra hồ sơ trong tab Sinh viên, đối chiếu mã sinh viên và email với danh sách đã xác minh.
-2. Với người chưa có Auth, mời qua Supabase Authentication → Users và chờ xác nhận email. Với người đã có Auth, lấy UUID từ cùng dự án.
-3. Mở Tài khoản → Liên kết sinh viên hoặc chọn ngay dòng sinh viên chưa có hồ sơ. Nhập UUID và email, chọn đúng mã sinh viên và xác nhận.
+2. Với người chưa có Auth, mời qua Supabase Authentication → Users và chờ xác nhận email. Với người đã có Auth, dùng email xác nhận trong cùng dự án.
+3. Mở Tài khoản → Liên kết sinh viên hoặc chọn ngay dòng sinh viên chưa có hồ sơ. Nhập email, chọn đúng mã sinh viên và xác nhận.
 4. Kiểm tra mã trong danh sách, sau đó sinh viên đăng nhập web chung. Nếu đã liên kết nhầm, khóa tài khoản và rà nhật ký. Web chưa hỗ trợ chuyển liên kết.
+
+Với cơ sở dữ liệu đã cài account_admin.sql và teacher_admin.sql, chạy FaceID-Database/link_auth_email.sql trong một giao dịch trước khi phát hành giao diện. Migration tổng đã bao gồm tệp này. Chỉ quản trị viên đang hoạt động có thể liên kết. Cả tab Giảng viên và tab Tài khoản dùng rpc_lien_ket_email để tìm đúng một tài khoản theo địa chỉ đầy đủ, bỏ qua chữ hoa thường. UUID được tra trong cùng giao dịch, trình duyệt không tải danh sách Auth.
 
 Thao tác liên kết tạo vai trò sinh_vien nếu chưa có dòng hệ thống. Không đổi vai trò hiện hữu.
 Khóa chỉ áp dụng trong ứng dụng, giữ nguyên tài khoản Auth và lịch sử. Sửa tên tài khoản không sửa họ tên trong hồ sơ sinh viên.
@@ -218,6 +220,8 @@ Bài thử dùng cùng một ảnh cho hai lần gửi. Edge gọi FastAPI và A
 Không đặt URL loopback của bài thử trong cấu hình Vercel thông thường. Để kiểm tra Cloud chỉ đọc, không gửi hay xử lý yêu cầu trên Preview.
 
 ### API đăng ký cùng tên miền trên Vercel
+
+**Mục 10.1 đang thử cục bộ.** Hướng dẫn Mục 10 bên dưới chỉ mô tả cấu hình nền. Bản mới yêu cầu chuyển đổi đồng bộ SQL, máy chủ điểm danh và API đăng ký theo [quy trình bảo mật và khôi phục](../docs/bao-mat-sinh-trac-hoc.md). Không phát hành riêng giao diện hoặc chạy lại `face_submit.sql` sau chuyển đổi.
 
 Chỉ sử dụng buffalo_l cho nghiên cứu phi thương mại theo [điều kiện của InsightFace](https://github.com/deepinsight/insightface/blob/master/model_zoo/README.md). Máy chủ chạy hai mạng phát hiện và nhận dạng bằng ONNX Runtime CPU. Mỗi tiến trình mới phải tải bộ mô hình từ nguồn chính thức và xác minh hai mã SHA-256. Lần gửi đầu có thể chậm. Trình duyệt thu nhỏ tệp lớn để tổng dung lượng ảnh không vượt 4,1 MB. Ảnh tĩnh đăng ký vẫn cần người đối chiếu, không chứng minh người thật đang ở trước camera.
 

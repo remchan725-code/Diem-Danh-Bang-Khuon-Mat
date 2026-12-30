@@ -26,8 +26,8 @@ export async function previewTest({page,authUrl,restUrl,api,tls}){
    let target
    if(method==='POST'&&['/auth/v1/token','/auth/v1/logout'].includes(path))target=authUrl+path.slice(8)
    if(['GET','HEAD'].includes(method)&&/^\/rest\/v1\/(nguoidunghethong|lophoc|lophoc_sinhvien|v_sinh_vien_an_toan|v_yeu_cau_khuon_mat_an_toan|cahoc|cauhinhquyengiangvien|lichsudiemdanh)$/.test(path))target=restUrl+path.slice(8)
-   if(method==='POST'&&path==='/rest/v1/rpc/rpc_duyet_yeu_cau_khuon_mat')target=restUrl+path.slice(8)
-   if(method==='POST'&&path==='/api/v1/yeu-cau-khuon-mat')target=api+path
+   if(method==='POST'&&['/rest/v1/rpc/rpc_duyet_yeu_cau_khuon_mat','/rest/v1/rpc/face_revoke_self'].includes(path))target=restUrl+path.slice(8)
+   if(['GET','POST'].includes(method)&&path==='/api/v1/yeu-cau-khuon-mat')target=api+path
    if(!target)return deny()
    res.setHeader('access-control-allow-origin',origin)
    res.setHeader('access-control-allow-private-network','true')
