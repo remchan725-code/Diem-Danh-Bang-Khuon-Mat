@@ -1,0 +1,120 @@
+"""CPU-only inference for the two buffalo_l networks used for enrollment."""
+import base64
+import hashlib
+import os
+import tempfile
+import threading
+from pathlib import Path
+from zipfile import ZipFile
+
+os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", "20000000")
+import cv2
+import numpy as np
+import onnxruntime as ort
+import requests
+
+WEIGHTS = {
+    "det_10g.onnx": "5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91",
+    "w600k_r50.onnx": "4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43",
+}
+URL = "https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip"
+LOCK = threading.Lock()
+_sessions = None
+
+
+def verified(path):
+    if not path.is_file():
+        return False
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest() == WEIGHTS[path.name]
+
+
+def networks():
+    global _sessions
+    if _sessions:
+        return _sessions
+    root = Path(os.getenv("FACE_WEIGHTS", "/tmp/faceid-v1"))
+    root.mkdir(exist_ok=True)
+    if not all(verified(root / name) for name in WEIGHTS):
+        with tempfile.TemporaryFile() as archive, requests.get(URL, stream=True, timeout=(8, 40)) as response:
+            response.raise_for_status()
+            for chunk in response.iter_content(1024 * 1024):
+                archive.write(chunk)
+                if archive.tell() > 320_000_000:
+                    raise ValueError("Unexpected archive size")
+            with ZipFile(archive) as bundle:
+                for name in WEIGHTS:
+                    item = next(i for i in bundle.infolist() if Path(i.filename).name == name)
+                    if item.file_size > 180_000_000:
+                        raise ValueError("Unexpected model size")
+                    with bundle.open(item) as src, (root / name).open("wb") as dest:
+                        while chunk := src.read(1024 * 1024):
+                            dest.write(chunk)
+                    if not verified(root / name):
+                        raise ValueError("Model mismatch")
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = 1
+    opts.inter_op_num_threads = 1
+    _sessions = [ort.InferenceSession(str(root / name), opts, providers=["CPUExecutionProvider"])
+                 for name in WEIGHTS]
+    return _sessions
+
+
+def detect(image, detector):
+    h, w = image.shape[:2]
+    size = (int(w * 640 / max(h, w)), int(h * 640 / max(h, w)))
+    if min(size) < 32:
+        raise ValueError("Invalid proportions")
+    canvas = np.zeros((640, 640, 3), np.uint8)
+    canvas[:size[1], :size[0]] = cv2.resize(image, size)
+    blob = cv2.dnn.blobFromImage(canvas, 1 / 128, (640, 640), (127.5,) * 3, swapRB=True)
+    out = detector.run(None, {detector.get_inputs()[0].name: blob})
+    boxes, scores, landmarks = [], [], []
+    for i, stride in enumerate((8, 16, 32)):
+        width = 640 // stride
+        for j in np.flatnonzero(out[i].ravel() >= 0.5):
+            center = np.array([(j // 2) % width, (j // 2) // width]) * stride
+            l, t, r, b = out[i + 3][j] * stride
+            boxes.append([center[0] - l, center[1] - t, l + r, t + b])
+            scores.append(float(out[i][j, 0]))
+            landmarks.append(out[i + 6][j].reshape(5, 2) * stride + center)
+    keep = cv2.dnn.NMSBoxes(boxes, scores, 0.49, 0.4)
+    if len(keep) != 1 or scores[keep[0]] < 0.9:
+        raise ValueError("Expected one clear face")
+    idx = keep[0]
+    scale = h / size[1]
+    x, y, dx, dy = np.array(boxes[idx]) * scale
+    crop = image[max(0, int(y)):int(y + dy), max(0, int(x)):int(x + dx)]
+    if min(crop.shape[:2]) < 2:
+        raise ValueError("Invalid crop")
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    method = cv2.INTER_AREA if min(gray.shape) > 112 else cv2.INTER_LINEAR
+    sharpness = cv2.Laplacian(cv2.resize(gray, (112, 112), interpolation=method), cv2.CV_64F).var()
+    if not 40 <= gray.mean() <= 220 or sharpness < 35:
+        raise ValueError("Low quality")
+    return landmarks[idx] * scale, scores[idx]
+
+
+def extract(raw):
+    if not raw.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")):
+        raise ValueError("Unsupported image")
+    image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ValueError("Invalid image")
+    detector, recognizer = networks()
+    points, confidence = detect(image, detector)
+    # Least squares similarity transform to ArcFace's five-point 112px template.
+    target = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366],
+                       [41.5493, 92.3655], [70.7299, 92.2041]])
+    design = np.array([[x, -y, 1, 0] if axis == 0 else [y, x, 0, 1]
+                       for x, y in points for axis in (0, 1)])
+    a, b, tx, ty = np.linalg.lstsq(design, target.ravel(), rcond=None)[0]
+    aligned = cv2.warpAffine(image, np.array([[a, -b, tx], [b, a, ty]]), (112, 112))
+    blob = cv2.dnn.blobFromImage(aligned, 1 / 127.5, (112, 112), (127.5,) * 3, swapRB=True)
+    vector = recognizer.run(None, {recognizer.get_inputs()[0].name: blob})[0].reshape(512)
+    scale = min(1, 240 / max(image.shape[:2]))
+    thumb = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    ok, jpeg = cv2.imencode(".jpg", thumb, [cv2.IMWRITE_JPEG_QUALITY, 70])
+    if not ok or not np.isfinite(vector).all():
+        raise ValueError("Invalid template")
+    return vector, confidence, "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
