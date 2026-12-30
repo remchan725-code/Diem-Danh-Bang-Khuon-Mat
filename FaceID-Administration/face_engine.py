@@ -2,7 +2,7 @@
 import base64
 import hashlib
 import os
-import tempfile
+from io import BytesIO
 import threading
 from pathlib import Path
 from zipfile import ZipFile
@@ -33,30 +33,38 @@ def networks():
     global _sessions
     if _sessions:
         return _sessions
-    root = Path(os.getenv("FACE_WEIGHTS", "/tmp/faceid-v1"))
-    root.mkdir(exist_ok=True)
-    if not all(verified(root / name) for name in WEIGHTS):
-        with tempfile.TemporaryFile() as archive, requests.get(URL, stream=True, timeout=(8, 40)) as response:
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = 1
+    opts.inter_op_num_threads = 1
+    opts.enable_cpu_mem_arena = False
+
+    def session(source):
+        return ort.InferenceSession(source, opts, providers=["CPUExecutionProvider"])
+
+    if os.getenv("FACE_WEIGHTS"):
+        root = Path(os.environ["FACE_WEIGHTS"])
+        if not all(verified(root / name) for name in WEIGHTS):
+            raise ValueError("Local model mismatch")
+        _sessions = [session(str(root / name)) for name in WEIGHTS]
+    else:
+        # Vercel unpacks Python dependencies under /tmp. Avoid a second archive on disk.
+        with BytesIO() as archive, requests.get(URL, stream=True, timeout=(8, 40)) as response:
             response.raise_for_status()
             for chunk in response.iter_content(1024 * 1024):
                 archive.write(chunk)
                 if archive.tell() > 320_000_000:
                     raise ValueError("Unexpected archive size")
+            models = []
             with ZipFile(archive) as bundle:
-                for name in WEIGHTS:
+                for name, digest in WEIGHTS.items():
                     item = next(i for i in bundle.infolist() if Path(i.filename).name == name)
                     if item.file_size > 180_000_000:
                         raise ValueError("Unexpected model size")
-                    with bundle.open(item) as src, (root / name).open("wb") as dest:
-                        while chunk := src.read(1024 * 1024):
-                            dest.write(chunk)
-                    if not verified(root / name):
+                    weights = bundle.read(item)
+                    if hashlib.sha256(weights).hexdigest() != digest:
                         raise ValueError("Model mismatch")
-    opts = ort.SessionOptions()
-    opts.intra_op_num_threads = 1
-    opts.inter_op_num_threads = 1
-    _sessions = [ort.InferenceSession(str(root / name), opts, providers=["CPUExecutionProvider"])
-                 for name in WEIGHTS]
+                    models.append(session(weights))
+            _sessions = models
     return _sessions
 
 

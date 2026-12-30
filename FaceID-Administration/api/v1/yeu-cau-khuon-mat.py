@@ -45,7 +45,12 @@ def infer(images):
     if not engine.LOCK.acquire(timeout=5):
         raise HTTPException(429, "Máy chủ đang xử lý ảnh khác")
     try:
-        engine.networks()
+        try:
+            engine.networks()
+        except Exception as exc:
+            print("Model startup failed", type(exc).__name__, getattr(exc, "errno", None),
+                  getattr(getattr(exc, "response", None), "status_code", None), flush=True)
+            raise HTTPException(503, "AI chưa sẵn sàng") from None
         try:
             samples = [engine.extract(image) for image in images]
         except (ValueError, engine.cv2.error):
