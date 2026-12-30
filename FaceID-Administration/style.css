@@ -224,3 +224,35 @@ nav button{min-width:max-content}
  .dashLine{gap:6px}
  .overview [data-lesson]{flex-wrap:wrap}
 }
+
+/* Đăng ký khuôn mặt */
+.faces section{flex-wrap:wrap}
+.faces p,.faces small{color:#526578}
+.faces .panel>p,.faces form.panel{padding:20px}
+.faces .faceFilters{margin:26px 0 14px}
+.faceFilters h2{margin-right:auto}
+.faceRow{display:flex;align-items:center;gap:16px;padding:16px 20px;flex-wrap:wrap}
+.faceRow+.faceRow{border-top:1px solid #e2e9ef}
+.faceRow div{flex:1 1 170px;overflow-wrap:anywhere}
+.faceRow small{display:block;margin-top:6px;font-size:13px}
+.faceRow span{font-weight:600;padding:6px 10px;border-radius:16px}
+.faceRow .cho_duyet{background:#fff2d6;color:#835000}
+.faceRow .da_duyet{background:#ddf7ed;color:#076f54}
+.faceRow .tu_choi{background:#ffeaea;color:#922734}
+.faces .faceConfirm{display:flex;align-items:flex-start;line-height:1.5}
+.faces input[type=checkbox]{flex:none;width:17px;height:17px}
+.faces [role=alert]{color:#922734}
+.faces [role=alert]:empty{display:none}
+.faces input{max-width:100%}
+.faces form,.faces label{min-width:0}
+#facePreview{text-align:center}
+#facePreview img{max-width:100%;max-height:240px;border-radius:10px}
+#faceForm button{justify-self:start}
+#faceForm button[hidden]{display:none}
+#faceForm video{display:block;width:100%;max-height:320px;background:#132d43;border-radius:10px;margin-bottom:12px}
+@media(max-width:600px){
+ .faces h1{font-size:23px}
+ .faceFilters>*{width:100%}
+ .faceRow{padding:14px;gap:10px;justify-content:space-between}
+ .faceRow div{flex-basis:100%}
+}

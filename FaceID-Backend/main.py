@@ -241,6 +241,8 @@ async def nop_yeu_cau_khuon_mat(
     try:
         cur = conn.cursor()
         sv = student.require_own_profile(cur, sinh_vien_id)
+        if sv[2] and len((ghi_chu or "").strip()) < 5:
+            raise HTTPException(400, "Cần ghi lý do cập nhật mẫu ít nhất 5 ký tự")
         cur.execute(
             """
             INSERT INTO YeuCauDangKyKhuonMat

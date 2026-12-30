@@ -1,4 +1,6 @@
-import {execFileSync} from 'node:child_process'
+import {execFileSync,spawn} from 'node:child_process'
+import {createInterface} from 'node:readline'
+import {readFileSync} from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {setTimeout as delay} from 'node:timers/promises'
 import assert from 'node:assert/strict'
@@ -28,11 +30,13 @@ async function ready(check){
 function endpoint(id,port){
  return 'http://'+docker('port',id,String(port))
 }
-let browser,server
+const realAI=process.argv.includes('--ai')
+const photo=realAI?readFileSync(process.env.FACEID_QA_IMAGE):null
+let browser,server,stack
 docker('network','create',net)
 try{
  const pg=start('db','pgvector/pgvector:pg16',{POSTGRES_PASSWORD:password},
- ['-v',resolve('../FaceID-Database')+':/schema:ro'])
+ ['-v',resolve('../FaceID-Database')+':/schema:ro',...(realAI?['-p','127.0.0.1::5432','--tmpfs','/var/lib/postgresql/data']:[])])
  await ready(()=>docker('exec',pg,'pg_isready','-h','127.0.0.1','-U','postgres').includes('accepting'))
  const sql=input=>execFileSync('docker',['exec','-i',pg,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','postgres'],{input,encoding:'utf8'}).trim()
  sql(`CREATE ROLE anon;
@@ -77,12 +81,29 @@ try{
  await ready(async()=> (await fetch(restUrl)).ok)
  const proxy=(target)=>({target,rewrite:path=>path.replace(/^\/(auth|rest)\/v1/,'')})
  server=await createServer({envDir:false,define:{
+ 'import.meta.env.VITE_FACE_API_URL':realAI?'window.qaApi':'window.location.origin',
  'import.meta.env.VITE_SUPABASE_URL':'window.location.origin',
  'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY':'"local-qa"'
  },server:{host:'127.0.0.1',proxy:{'/auth/v1':proxy(authUrl),'/rest/v1':proxy(restUrl)}}})
  await server.listen()
  browser=await chromium.launch({channel:'msedge'})
  const page=await browser.newPage()
+ if(realAI){
+  const python=resolve(process.platform==='win32'?'../.venv/Scripts/python.exe':'../.venv/bin/python')
+  const ports=[authUrl,endpoint(pg,5432),server.resolvedUrls.local[0]].map(url=>new URL(url).port)
+  stack=spawn(python,['-u','../tests/face_stack.py',...ports],{
+   env:{...process.env,DB_PASSWORD:password,PYTHONIOENCODING:'utf-8'},windowsHide:true,stdio:['pipe','pipe','inherit']
+  })
+  const api=await new Promise((resolve,reject)=>{
+   const timer=setTimeout(()=>reject(Error('AI startup timeout')),120000)
+   stack.once('error',reject)
+   stack.once('exit',()=>{clearTimeout(timer);reject(Error('AI stopped'))})
+   createInterface({input:stack.stdout}).on('line',line=>{
+    if(/^QA_API=http:\/\/127\.0\.0\.1:\d+$/.test(line)){clearTimeout(timer);resolve(line.slice(7))}
+   })
+  })
+  await page.addInitScript(url=>{window.qaApi=url},api)
+ }
  page.setDefaultTimeout(6000)
  page.on('response',r=>{if(r.status()>=400)console.log(r.status(),new URL(r.url()).pathname)})
  page.on('pageerror',e=>console.error(e.message))
@@ -116,6 +137,13 @@ try{
   return Buffer.concat(chunks)
  }
  await page.goto(server.resolvedUrls.local[0])
+ if(process.argv.includes('--faces')){
+  const {testFaces}=await import('./qa-faces.js')
+  await testFaces({page,sql,login,authUrl,photo})
+ }else if(process.argv.includes('--load')){
+  const {measureReports}=await import('./qa-load.js')
+  await measureReports({page,sql,password,report,file})
+ }else{
  await login('teacher')
  await report()
  assert.equal(await page.locator('#reportClass option').count(),2)
@@ -615,7 +643,8 @@ try{
  assert.equal(await page.locator('#accounts').count(),0)
  assert.equal(await page.locator('#audit').count(),0)
  assert.equal(await page.locator('header span').textContent(),'Sinh viên')
- assert.equal(await page.locator('nav button').count(),4)
+ assert.deepEqual(await page.locator('nav button').evaluateAll(items=>items.map(item=>item.id)),
+  ['dashboard','book','schedule','reports','faces'])
  assert.equal(await page.locator('#myStats em').first().textContent(),'1')
  await report()
  assert.equal(await page.locator('#reportQuery').count(),0)
@@ -635,7 +664,9 @@ try{
  await page.getByText(/ngừng hoạt động/).waitFor()
  assert.equal(asUser(student,'select count(*) from lichsudiemdanh'),'0')
  console.log('Role dashboards, shared login, student isolation, Auth, RLS, RPC, students, teachers, classes, enrollment, schedule, concurrent booking and audit OK')
+ }
 }finally{
+ stack?.kill()
  try{
  await browser?.close()
  await server?.close()

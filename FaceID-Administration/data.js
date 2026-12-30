@@ -20,7 +20,13 @@ export async function read(query){
 export async function pages(table,columns,filter=q=>q,order='id'){
  const all=[]
  for(;;){
- const rows=await read(filter(db.from(table).select(columns)).order(order).range(all.length,all.length+499))
+ const query=filter(db.from(table).select(columns)).order(order)
+ // Avoid rescanning earlier attendance records under RLS on each page.
+ if(table==='lichsudiemdanh'&&order==='id'&&columns.split(',').includes('id')){
+  if(all.length)query.gt('id',all.at(-1).id)
+  query.limit(500)
+ }else query.range(all.length,all.length+499)
+ const rows=await read(query)
  all.push(...rows)
  if(rows.length<500)return all
  }

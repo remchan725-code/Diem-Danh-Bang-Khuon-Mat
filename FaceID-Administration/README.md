@@ -169,7 +169,7 @@ Mỗi bản ghi của một sinh viên trong một ca được tính một lần
 
 CSV UTF-8 xuất chi tiết. Excel (.xlsx) có trang Tổng hợp và Chi tiết. Cả hai lấy toàn bộ kết quả đã lọc, kể cả các trang chưa xem. Khi xuất, web tải lại hồ sơ và dữ liệu theo RLS của phiên hiện tại. Nếu mất quyền xem lớp đã chọn, web hủy xuất. Tệp đã tải có thông tin sinh viên, cần giữ trong phạm vi người được phép.
 
-Chạy npm ci rồi npm test và npm run test:auth (cần Edge và Docker). QA dùng dữ liệu tạm. Chưa đo tải lớn vì thống kê hiện tổng hợp trong trình duyệt.
+Chạy npm ci rồi npm test và npm run test:auth (cần Edge và Docker). QA dùng dữ liệu tạm.
 
 ## Mục 9 – Tổng quan
 
@@ -183,4 +183,36 @@ Sau đăng nhập hoặc đặt mật khẩu, web mở Tổng quan. Chọn một
 
 Chuyên cần dùng mọi bản ghi trong phạm vi được đọc, cùng công thức với Mục 8. Biểu đồ theo lớp hiển thị tối đa 6 lớp có nhiều bản ghi nhất. Bảng vắng chỉ hiện các trường hợp có lượt vắng. Đây là nhắc nhở, chưa áp dụng ngưỡng cảnh báo học vụ. Không hiển thị phần trăm khi chưa có bản ghi.
 
-Dùng npm test để kiểm tra giao diện mẫu và npm run test:auth với Edge, Docker để kiểm tra các vai trò. Dữ liệu tổng hợp phía trình duyệt, cần đo tải khi lịch sử lớn.
+Dùng npm test để kiểm tra giao diện mẫu và npm run test:auth với Edge, Docker để kiểm tra các vai trò.
+
+### Đo thời gian với 10.000 bản ghi
+
+Trong FaceID-Administration, chạy `npm run test:load` với Edge và Docker Desktop. Bài thử dùng dịch vụ cục bộ tạm, tạo 100 sinh viên thử nghiệm ở 2 lớp, mỗi lớp có 100 ca được ghi điểm danh. Ngày ca ở tương lai để thỏa quy tắc tạo lịch. Bài thử chỉ kiểm tra thống kê toàn kỳ và xuất tệp.
+
+Mỗi vai trò đăng nhập lần lượt. Quản trị viên thấy 10.000 bản ghi, giảng viên 5.000 và sinh viên 100. Bài thử đối chiếu Tổng quan và Thống kê với dữ liệu đã tạo (80% có mặt, 10% đi trễ, 10% vắng), mở trang thứ hai, kiểm tra phạm vi và tính duy nhất của từng cặp ngày và mã sinh viên trong CSV, đếm hàng chi tiết trong Excel.
+
+Kết quả tính bằng mili giây. Thời gian mở Tổng quan gồm đăng nhập. Thời gian xuất gồm đọc lại dữ liệu theo quyền và tải tệp. Web đọc lịch sử theo từng nhóm 500 dòng, tiếp tục sau ID cuối và tổng hợp trong trình duyệt. Phép đo này chưa đánh giá nhiều người truy cập đồng thời hoặc độ trễ trên Cloud.
+
+## Mục 10 – Yêu cầu đăng ký khuôn mặt
+
+Tab Khuôn mặt xuất hiện sau khi đăng nhập qua Supabase. Chế độ demo không nhận ảnh.
+
+- Sinh viên đã liên kết hồ sơ chọn 1–5 ảnh JPEG/PNG hoặc bấm Mở camera, Chụp ảnh rồi Tắt camera. Chọn lại tệp thay thế danh sách ảnh hiện tại. Chụp bằng camera bổ sung vào danh sách. Khi thay mẫu đang hoạt động, nhập lý do tối thiểu 5 ký tự. Chỉ gửi khi đã đồng ý. Trong lúc chờ duyệt, sinh viên có thể xem lịch sử và phản hồi.
+- Giảng viên xem và xử lý yêu cầu của sinh viên thuộc lớp phụ trách. Quản trị viên xem toàn hệ thống. Tìm theo mã hoặc tên, lọc trạng thái và mở Xét duyệt. Kiểm tra ảnh và hồ sơ trước khi xác nhận. Độ tin cậy phát hiện mặt không xác nhận danh tính hay chống giả mạo. Khi từ chối, nhập lý do tối thiểu 5 ký tự.
+- Web đọc v_yeu_cau_khuon_mat_an_toan theo quyền tài khoản. Chỉ tải ảnh khi người xét duyệt mở chi tiết. RPC rpc_duyet_yeu_cau_khuon_mat ghi nhật ký, xóa ảnh và vector tạm ở cả hai quyết định. Chỉ phê duyệt mới thay mẫu chính thức.
+
+### Cấu hình và kiểm thử
+
+Đặt VITE_FACE_API_URL trong .env.local hoặc biến môi trường lúc build bằng địa chỉ gốc của FastAPI do dự án quản lý, ví dụ http://127.0.0.1:8000 khi chạy cục bộ. Không thêm đường dẫn /api. Web gửi mã truy cập Supabase và ảnh tới máy chủ này qua POST /api/v1/yeu-cau-khuon-mat. Dùng HTTPS khi triển khai. Nếu thiếu địa chỉ, web chỉ khóa phần nộp mẫu. Khởi động lại Vite hoặc build lại sau khi thay biến.
+
+Trên FastAPI, thêm chính xác nguồn web vào CORS_ALLOWED_ORIGINS hoặc FRONTEND_ORIGIN. Backend cần cùng dự án Supabase với web, kết nối PostgreSQL, khóa mã hóa và AI Core. Không đặt khóa bí mật trong biến VITE_. Cần chạy phiên bản backend có kiểm tra lý do khi thay mẫu. Camera cần HTTPS hoặc localhost và người dùng cấp quyền.
+
+Chạy npm run test:faces với Docker Desktop và Edge. Bài thử dùng GoTrue, PostgREST, PostgreSQL tạm, mô phỏng camera và điểm nhận ảnh FastAPI. Kiểm tra riêng API bằng tests/test_backend_auth_and_locks.py. Các thử nghiệm này chưa đo chất lượng nhận diện trên ảnh thật.
+
+### Kiểm thử Mục 10 với AI Core thật trên máy
+
+Cần Docker Desktop, Edge, môi trường Python .venv ở gốc dự án, các thư viện Backend và bộ mô hình InsightFace buffalo_l. Trong thư mục FaceID-Administration, đặt biến FACEID_QA_IMAGE trỏ tới một tệp JPEG đã được đồng ý sử dụng ở ngoài thư mục web. Chạy `npm run test:faces:ai`. Không đưa ảnh vào Git hoặc biến VITE_.
+
+Bài thử dùng cùng một ảnh cho hai lần gửi. Edge gọi FastAPI và AI Core qua các cổng loopback ngẫu nhiên. Bộ thử chỉ chuyển yêu cầu kiểm tra phiên từ địa chỉ QA sang GoTrue tạm, giữ xác thực token. PostgreSQL dùng tmpfs trong Docker. Mỗi lượt tạo khóa Fernet riêng và dừng dịch vụ khi kết thúc. Không dùng khóa tạm này cho môi trường triển khai. Bài thử kiểm tra vector 512 chiều, mẫu mã hóa, ảnh đối chiếu, quyền duyệt, nhật ký và việc xóa dữ liệu tạm. Camera vẫn được mô phỏng. Đây không phải phép đo FAR hay kiểm thử chống giả mạo.
+
+Không đặt URL loopback của bài thử trong cấu hình Vercel. Khi chưa có FastAPI HTTPS, Preview chỉ hỗ trợ đọc và xử lý yêu cầu có sẵn theo quyền. Để kiểm tra Cloud chỉ đọc, không gửi hay xử lý yêu cầu trên Preview.

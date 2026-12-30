@@ -96,6 +96,7 @@ import {teachers} from './teachers'
 import {accounts} from './accounts'
 import {dashboard} from './dashboard'
 import {reports} from './reports'
+import {faces} from './faces'
 import {audit} from './audit'
 import {classroom} from './classroom'
 import {schedule,editSession,locked} from './sessions'
@@ -123,6 +124,10 @@ function render(home){
  }
  tabs.reports=['Thống kê',reports]
  visible.push('reports')
+ if(!demo){
+  tabs.faces=['Khuôn mặt',faces]
+  visible.push('faces')
+ }
  filter=query=''
  main.innerHTML=`<header>${brand}<span>${demo?'Dữ liệu mẫu':profile.admin?'Quản trị viên':profile.student?'Sinh viên':'Giảng viên'}</span><b>${esc(profile.ho_ten)}</b>
  ${demo?'':'<button id="sync">Đồng bộ email</button><button id="logout">Đăng xuất</button>'}</header>

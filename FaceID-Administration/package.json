@@ -5,6 +5,9 @@
   "main": "index.js",
   "scripts": {
     "test:auth": "node qa-auth.js",
+    "test:load": "node qa-auth.js --load",
+    "test:faces": "node qa-auth.js --faces",
+    "test:faces:ai": "node qa-auth.js --faces --ai",
     "test": "node smoke.js",
     "dev": "vite",
     "build": "vite build"

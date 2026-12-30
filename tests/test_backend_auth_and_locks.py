@@ -289,6 +289,27 @@ class BackendProfileAuthTests(unittest.TestCase):
         self.assertEqual(len(upd_audits), 1)
         self.assertEqual(upd_audits[0][:2], (admin_uid, "CAP_NHAT_KHUON_MAT"))
 
+    def test_student_replacement_needs_reason(self):
+        conn = _FakeConn(_ScriptedCursor(lambda *_: (10, "SV010", True)))
+        self.client.headers["Authorization"] = "Bearer student-token"
+        with (
+            patch("teacher_auth.requests.get", return_value=_auth_response(10)),
+            patch("teacher_auth.get_connection", return_value=_FakeConn(_ScriptedCursor(lambda *_: (10, "SV010")))),
+            patch("main.tao_template_tu_anh", return_value=([0.5] * 512, b"qa", 0.96, b"")),
+            patch("main._tao_anh_xem_truoc_base64", return_value=None),
+            patch("main.get_connection", return_value=conn),
+        ):
+            resp = self.client.post(
+                "/api/v1/yeu-cau-khuon-mat",
+                data={"sinh_vien_id": "10", "ghi_chu": "  ab  "},
+                files=self._dummy_file(),
+            )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("lý do", resp.json()["detail"])
+        self.assertTrue(conn.rolled_back)
+        self.assertFalse(conn.committed)
+        self.assertFalse(any("insert into" in sql for sql, _ in conn.cursor().executed))
+
     def test_student_own_face_request_succeeds(self):
         self.client.headers["Authorization"] = "Bearer student-token"
         ai_ok = {"face_count": 1, "vector": [0.5] * 512, "confidence": 0.96}
@@ -296,7 +317,7 @@ class BackendProfileAuthTests(unittest.TestCase):
 
         def handler_req(norm, params):
             if "from nguoidunghethong" in norm:
-                return (10, "SV010")
+                return (10, "SV010", False)
             if norm.startswith("insert into yeucaudangkykhuonmat"):
                 return (55, created_at)
             return None

@@ -66,7 +66,8 @@ class StudentUser:
         if sinh_vien_id != self.sinh_vien_id:
             raise HTTPException(403, "Bạn chỉ được thao tác trên hồ sơ của chính mình")
         cur.execute(
-            """SELECT s.id, s.ma_sv FROM NguoiDungHeThong u
+            """SELECT s.id, s.ma_sv, (s.vector_tho IS NOT NULL OR s.vector_khuon_mat IS NOT NULL)
+               FROM NguoiDungHeThong u
                JOIN SinhVien s ON s.user_id = u.user_id
                WHERE u.user_id = %s AND u.is_active AND u.vai_tro = 'sinh_vien'
                  AND s.id = %s
