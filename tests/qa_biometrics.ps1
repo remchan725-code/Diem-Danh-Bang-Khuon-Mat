@@ -18,6 +18,23 @@ SET client_min_messages TO warning;
 \i /schema/face_submit.sql
 '@ |docker exec -i $pg psql -XqAt -v ON_ERROR_STOP=1 -U postgres faceid_privacy_qa
  if($LASTEXITCODE -ne 0){throw 'Setup failed'}
+ # Verify both API generations against the same isolated database.
+ $checks = @'
+\i /schema/check_web_contract.sql
+BEGIN;
+\i /schema/biometric_privacy.sql
+\i /schema/check_web_contract.sql
+ROLLBACK;
+'@ | docker exec -i $pg psql -XqAt -v ON_ERROR_STOP=1 -U postgres faceid_privacy_qa
+ if($LASTEXITCODE -ne 0){throw 'Web RPC check failed'}
+ # Ignore the migration's count of expired requests.
+ $checks = @($checks | Where-Object { $_ -match '^10(\.1)?\|' })
+ if($checks.Count -ne 4 -or
+    $checks[0] -ne '10|t|' -or $checks[1] -notlike '10.1|f|*' -or
+    $checks[2] -notlike '10|f|*' -or $checks[3] -ne '10.1|t|'){
+    throw "Unexpected web RPC compatibility: $checks"
+ }
+ Write-Output 'Web RPC compatibility checks passed for 10 and 10.1'
  $env:FACEID_MIGRATION_FIXTURE='disposable'
  .venv/Scripts/python.exe -m unittest discover -s tests -p test_biometric_privacy.py
  if($LASTEXITCODE -ne 0){throw 'Test failed'}
