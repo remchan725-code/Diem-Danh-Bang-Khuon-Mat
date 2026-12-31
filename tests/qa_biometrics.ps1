@@ -1,4 +1,9 @@
+param([switch]$AttendanceLoad, [ValidateRange(0,3600)][int]$SoakSeconds=0,
+      [ValidateSet('mock','cpu','dml','cuda')][string]$AiDevice='mock')
 $ErrorActionPreference="Stop"
+if($AiDevice -ne 'mock' -and !$SoakSeconds){throw 'Specify -SoakSeconds with -AiDevice'}
+$originalPoolSize=$env:FACE_SCAN_POOL_SIZE
+$env:FACE_SCAN_POOL_SIZE='0'
 $env:FACEID_QA_PASSWORD=[guid]::NewGuid().ToString()
 $pg=docker run -v ((Resolve-Path FaceID-Database).Path+':/schema:ro') -d --rm -e "POSTGRES_PASSWORD=$env:FACEID_QA_PASSWORD" -p 127.0.0.1::5432 --tmpfs /var/lib/postgresql/data pgvector/pgvector:pg16
 if($pg -notmatch '^[a-f0-9]{64}$'){throw 'Container unavailable'}
@@ -40,7 +45,12 @@ ROLLBACK;
  if($LASTEXITCODE -ne 0){throw 'Test failed'}
  .venv/Scripts/python.exe -m unittest discover -s tests -p test_teacher_auth.py
  if($LASTEXITCODE -ne 0){throw 'Attendance test failed'}
+ if($AttendanceLoad -or $SoakSeconds){
+   .venv/Scripts/python.exe tests/qa_attendance_load.py --seconds $SoakSeconds --ai-device $AiDevice
+   if($LASTEXITCODE -ne 0){throw 'Attendance load test failed'}
+ }
 }finally{
+ $env:FACE_SCAN_POOL_SIZE=$originalPoolSize
  docker stop $pg | Out-Null
  $env:FACEID_QA_PORT=$null
  $env:FACEID_QA_PASSWORD=$null

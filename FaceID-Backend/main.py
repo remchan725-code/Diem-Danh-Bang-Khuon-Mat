@@ -1,4 +1,4 @@
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 import base64
 import hashlib
 import json
@@ -7,7 +7,7 @@ import uuid
 import numpy as np
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Literal
 import psycopg2
 from psycopg2 import errors as pg_errors
@@ -18,11 +18,19 @@ from biometrics import KeyRing, nearest
 from fastapi import Depends
 from fastapi.responses import JSONResponse
 from teacher_auth import _verify_supabase_uid
-from db import get_connection
+from db import close_scan_pool, get_connection, scan_connection
 from teacher_auth import AdminDep, StudentDep, TeacherDep
 from liveness import HeadChallenge, pad_threshold, passes_pad
  
-app = FastAPI(title="He thong diem danh - Backend API")
+@asynccontextmanager
+async def lifespan(app):
+    try:
+        yield
+    finally:
+        close_scan_pool()
+
+
+app = FastAPI(title="He thong diem danh - Backend API", lifespan=lifespan)
 
 _default_origins = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:4173,http://127.0.0.1:4173"
 _raw_origins = os.getenv("CORS_ALLOWED_ORIGINS", _default_origins)
@@ -57,6 +65,7 @@ ANH_XA_KET_QUA = {
     "thanh_cong": "chap_nhan",
     "da_diem_danh_roi": "chap_nhan",         # vẫn là nhận diện đúng, chỉ là ghi trùng
     "khong_du_giong": "tu_choi",
+    "khong_ro_danh_tinh": "tu_choi",
     "anh_mo": "tu_choi",
     "anh_loi": "tu_choi",
     "khong_dat_pad": "tu_choi",
@@ -67,7 +76,7 @@ ANH_XA_KET_QUA = {
 class DiemDanhRequest(BaseModel):
     ca_hoc_id: int
     frame_base64: str
-    device_id : str | None = None
+    device_id: str | None = Field(default=None, min_length=1, max_length=128)
     loai_dot: Literal["dau_gio", "cuoi_gio"] = "dau_gio"
  
 def _ghi_nhat_ky_quan_tri(
@@ -554,9 +563,26 @@ def diem_danh_ma_sv(payload: DiemDanhMaSVRequest, teacher: TeacherDep):
 @app.post("/api/v1/diem-danh")
 def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
     # Từ chối trước khi gửi ảnh và kiểm tra lại nếu ca đổi lớp trong lúc AI chạy.
-    with closing(get_connection()) as check, check.cursor() as cur:
-        teacher.require_session(cur, payload.ca_hoc_id)
-    ket_qua = []
+    try:
+        with scan_connection(get_connection) as check, check.cursor() as cur:
+            teacher.require_session(cur, payload.ca_hoc_id)
+    except psycopg2.OperationalError:
+        raise HTTPException(503, "Database khong san sang") from None
+    # A client session separates concurrent cameras, never grants permission.
+    challenge_key = (teacher.uid, payload.ca_hoc_id, payload.loai_dot, payload.device_id)
+    keep_challenge = False
+    try:
+        result = _scan_frame(payload, teacher, challenge_key)
+        rows = result["ket_qua"]
+        keep_challenge = len(rows) == 1 and rows[0]["ket_qua"] == "kiem_tra_song"
+        return result
+    finally:
+        # Lost face, rejected frame or service error interrupts the sequence.
+        if head_challenge and not keep_challenge:
+            head_challenge.reset(challenge_key)
+
+
+def _scan_frame(payload, teacher, challenge_key):
     try:
         if PAD_THRESHOLD is None:
             faces = ai_core_client.process_frame(payload.frame_base64)
@@ -576,7 +602,15 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
         raise HTTPException(status_code=500, detail="Lỗi không xác định từ AI") from None
     if not faces:
         return {"so_mat_thay": 0, "ket_qua": []}
-    conn = get_connection()
+    try:
+        with scan_connection(get_connection) as conn:
+            return _record_faces(conn, payload, teacher, challenge_key, faces)
+    except psycopg2.OperationalError:
+        raise HTTPException(503, "Database khong san sang") from None
+
+
+def _record_faces(conn, payload, teacher, challenge_key, faces):
+    ket_qua = []
     try:
         cur = conn.cursor()
         teacher.require_session(cur, payload.ca_hoc_id)
@@ -665,6 +699,13 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
                 })
                 continue
 
+            if sinh_vien_id is None:
+                ghi_audit_log(cur, payload.ca_hoc_id, None, "khong_ro_danh_tinh",
+                              khoang_cach, diem_song=diem_song)
+                ket_qua.append({"nhan_dien": False, "ket_qua": "khong_ro_danh_tinh",
+                                "bbox": face["bbox"], "message": "Trùng điểm đối sánh. Hãy thử lại."})
+                continue
+
             if head_challenge:
                 cur.execute("SELECT 1 FROM HangChoDiemDanh WHERE dot_diem_danh_id = %s AND sinh_vien_id = %s",
                             (dot_diem_danh_id, sinh_vien_id))
@@ -674,7 +715,7 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
                                     "khoang_cach": round(float(khoang_cach), 4), "bbox": face["bbox"]})
                     continue
                 frame = base64.b64decode(payload.frame_base64.split(",")[-1])
-                prompt = head_challenge.check((teacher.uid, dot_diem_danh_id), sinh_vien_id,
+                prompt = head_challenge.check(challenge_key, (dot_diem_danh_id, sinh_vien_id),
                                               face.get("nose_offset"), hashlib.sha256(frame).digest())
                 if prompt:
                     ket_qua.append({"nhan_dien": False, "ket_qua": "kiem_tra_song",
@@ -733,9 +774,6 @@ def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
         # Lỗi PostgreSQL chung
         conn.rollback()
         raise HTTPException(status_code=500, detail="Loi database") from None
-    finally:
-        conn.close()
-
     return {"so_mat_thay": len(faces), "ket_qua": ket_qua}
 
 

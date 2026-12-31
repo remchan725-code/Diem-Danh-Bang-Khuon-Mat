@@ -52,20 +52,6 @@ def quality_error(img, bbox):
         return "anh_mo", "Ảnh mờ, vui lòng giữ yên và lấy nét lại"
     return None
 
-def _detect_loaded_providers(model) -> list[str]:
-    """Read actual active ONNX providers from a loaded InsightFace FaceAnalysis instance."""
-    for candidate in (
-        getattr(model, "det_model", None),
-        *getattr(model, "models", {}).values(),
-    ):
-        sess = getattr(candidate, "session", None)
-        if sess is not None and hasattr(sess, "get_providers"):
-            providers = list(sess.get_providers())
-            if providers:
-                return providers
-    return []
-
-
 def active_provider() -> str:
     return _active_provider
 
@@ -83,22 +69,27 @@ def load_ai_model(device: str | None = None) -> str:
     # Ưu tiên GPU khả dụng (CUDA / ROCm / DirectML), fallback về CPU ở chế độ auto
     model = FaceAnalysis(
         name="buffalo_l",
+        # SCRFD already supplies the five points used by ArcFace and head turns.
+        allowed_modules=["detection", "recognition"],
         providers=providers,
     )
     # Kích thước det_size=(640, 640) cân bằng hoàn hảo giữa nhận diện xa và tốc độ
     model.prepare(ctx_id=0 if has_gpu else -1, det_size=(640, 640))
-    actual = _detect_loaded_providers(model) or providers
-    primary = runtime_providers.primary_provider(actual)
-    if runtime_providers.is_strict_gpu_mode(mode) and primary == "CPUExecutionProvider":
+    recognition = model.models.get("recognition")
+    if recognition is None:
+        raise RuntimeError("Thiếu mô hình nhận diện ArcFace.")
+    actual = [runtime_providers.primary_provider(part.session.get_providers())
+              for part in (model.det_model, recognition)]
+    if runtime_providers.is_strict_gpu_mode(mode) and "CPUExecutionProvider" in actual:
         raise RuntimeError(
             "InsightFace không khởi tạo được trên GPU (ONNX Runtime đã fallback về CPU). "
             "Kiểm tra CUDA/cuDNN hoặc DirectML, hoặc chọn chế độ Tự động / CPU."
         )
     app_ai = model
     _loaded_device = mode
-    _active_provider = primary
-    print(f"[AI Core] InsightFace ready (ArcFace + SCRFD) on {runtime_providers.provider_label(primary)}")
-    return primary
+    _active_provider = actual[0]
+    print(f"[AI Core] SCRFD={actual[0]}, ArcFace={actual[1]}")
+    return _active_provider
 
 # Schema định dạng dữ liệu Base64 gửi lên từ Client
 class FrameRequest(BaseModel):

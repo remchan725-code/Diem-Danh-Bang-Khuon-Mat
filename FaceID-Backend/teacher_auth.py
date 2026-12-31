@@ -7,7 +7,7 @@ from uuid import UUID
 
 import requests
 import psycopg2
-from db import get_connection
+from db import get_connection, scan_connection
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -108,7 +108,7 @@ def _verify_supabase_uid(auth: HTTPAuthorizationCredentials | None) -> str:
 def current_teacher(auth: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False))):
     uid = _verify_supabase_uid(auth)
     try:
-        with closing(get_connection()) as conn, conn.cursor() as cur:
+        with scan_connection(get_connection) as conn, conn.cursor() as cur:
             cur.execute(
                 """SELECT p.lop_id FROM NguoiDungHeThong u
                    JOIN PhanCongGiangVien p ON p.giang_vien_id = u.user_id

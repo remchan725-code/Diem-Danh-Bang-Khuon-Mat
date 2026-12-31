@@ -202,7 +202,7 @@ class ScanFeedbackTests(unittest.TestCase):
             {"ket_qua": [{"nhan_dien": True, "ho_ten": "Nguyễn Hồng Nam", "ket_qua": "cho_giang_vien_xac_nhan", "khoang_cach": 0.12}]}
         )
         self.assertEqual(loai_ok, "thanh_cong")
-        self.assertIn("Điểm danh thành công", msg_ok)
+        self.assertIn("Chờ giảng viên xác nhận", msg_ok)
         self.assertIn("Nguyễn Hồng Nam", msg_ok)
 
         loai_reject, msg_reject = ui.phan_loai_phan_hoi_quet(
@@ -236,7 +236,7 @@ class ScanFeedbackTests(unittest.TestCase):
         live.cap_nhat_ket_qua(
             {"ket_qua": [{"nhan_dien": True, "ho_ten": "An", "ket_qua": "da_vao_hang_cho"}]}
         )
-        self.assertIn("Điểm danh thành công", live.nhan_ket_qua.text())
+        self.assertIn("Chờ giảng viên xác nhận", live.nhan_ket_qua.text())
         self.assertIn(ui.MAU_PHAN_HOI["thanh_cong"], live.nhan_ket_qua.styleSheet())
 
         live.cap_nhat_ket_qua({"ket_qua": [{"nhan_dien": False, "ket_qua": "khong_du_giong"}]})

@@ -109,6 +109,46 @@ class AttendanceEdgeCaseTests(unittest.TestCase):
                     self.assertEqual(cursor.audit_params[-1][3], "khong_dat_pad")
                 self.assertEqual(cursor.queue_inserts, int(score == .8))
 
+    def test_interrupted_hybrid_scan_requires_new_neutral_frame(self):
+        cursor = _FakeAttendanceCursor(match_rows=[(1, 5, "QA", .2)])
+        face = dict(vector=[.1]*512, bbox=[0, 0, 80, 80], pad_real=.8, nose_offset=0)
+        with patch("main.get_connection", return_value=_FakeConn(cursor)), \
+             patch("main.PAD_THRESHOLD", .5), patch("main.head_challenge", main.HeadChallenge()), \
+             patch("main.ai_core_client.process_frame") as detect:
+            def scan(faces):
+                detect.return_value = faces
+                return self.client.post("/api/v1/diem-danh", json={
+                    "ca_hoc_id": 1, "frame_base64": "AAAA", "loai_dot": "dau_gio"})
+
+            for interruption, status in [([], 200), ([face, face], 200),
+                                         ([dict(face, pad_real=None)], 503),
+                                         ([dict(face, error_code="anh_mo")], 200)]:
+                with self.subTest(interruption=len(interruption), status=status):
+                    self.assertEqual(scan([face]).json()["ket_qua"][0]["ket_qua"], "kiem_tra_song")
+                    self.assertEqual(scan(interruption).status_code, status)
+                    result = scan([dict(face, nose_offset=.3)]).json()["ket_qua"][0]
+                    self.assertIn("bắt đầu", result["message"])
+                    self.assertEqual(cursor.queue_inserts, 0)
+
+    def test_two_devices_cannot_join_steps_for_same_student(self):
+        cursor = _FakeAttendanceCursor(match_rows=[(1, 5, "QA", .2)])
+        with patch("main.get_connection", return_value=_FakeConn(cursor)), \
+             patch("main.PAD_THRESHOLD", .5), patch("main.head_challenge", main.HeadChallenge()), \
+             patch("liveness.secrets.choice", return_value=1), \
+             patch("liveness.monotonic", side_effect=range(7)), \
+             patch("main.ai_core_client.process_frame") as detect:
+            steps = [("A", 0), ("B", .3), ("A", -.3), ("B", 0),
+                     ("A", .3), ("A", -.3), ("A", 0)]
+            for i, (device, offset) in enumerate(steps):
+                detect.return_value = [dict(vector=[.1]*512, bbox=[0, 0, 80, 80],
+                                            pad_real=.9, nose_offset=offset)]
+                response = self.client.post("/api/v1/diem-danh", json={
+                    "ca_hoc_id": 1, "frame_base64": f"AAA{i}", "device_id": device})
+                self.assertEqual(response.status_code, 200, response.text)
+                row, = response.json()["ket_qua"]
+                self.assertEqual(row["nhan_dien"], i == 6)
+                self.assertEqual(cursor.queue_inserts, int(i == 6))
+
     def test_online_challenge_before_queue(self):
         cursor = _FakeAttendanceCursor(match_rows=[(1, 5, "QA", .4)])
         face = {"vector": [.1] * 512, "bbox": [10, 20, 110, 120]}

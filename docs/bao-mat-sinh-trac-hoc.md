@@ -75,7 +75,9 @@ Nguồn và đích là hai container PostgreSQL 17 riêng, dùng tmpfs và cổn
 .venv/Scripts/python.exe tools/recovery_drill.py restore --file D:/Protected/db-01.enc --prepare-pin
 ```
 
-Nếu máy thiếu IPv6, chỉ thay --ca bằng --pool aws-0 hoặc --pool aws-1 khi Connect xác nhận đúng Session pooler của dự án tại ap-northeast-1 cổng 5432. Giữ TLS verify-full. Chỉ dùng --check-key nếu đã có khóa gốc để kiểm tra trực tiếp. Nếu lỗi, giữ tệp để điều tra riêng, không ghi đè và không chuyển đổi.
+Trên Windows có thể chạy `.venv/Scripts/python.exe tools/backup_window.py`. Cửa sổ yêu cầu mật khẩu database và nhập hai lần mật khẩu riêng cho bản sao. Tệp có tên theo thời điểm mở cửa sổ, nằm tại `%LOCALAPPDATA%\FaceID\Backups`. Kiểm tra kết quả trong terminal. Có tệp chưa đủ để kết luận khôi phục thành công.
+
+Máy này sử dụng Session pooler `aws-0-ap-northeast-1.pooler.supabase.com:5432` với TLS verify-full. Khi dùng dòng lệnh, thêm `--pool aws-0`. Nếu bỏ `--ca`, công cụ tải chứng chỉ công khai Supabase Root 2021 CA qua HTTPS và đối chiếu SHA-256 trước khi kết nối. Khi nhà cung cấp thay chứng chỉ, lấy CA trong Dashboard và truyền `--ca` sau khi kiểm tra. Không tắt xác minh TLS. Chỉ dùng `--check-key` nếu có khóa gốc. Nếu lỗi, giữ tệp để điều tra riêng, không ghi đè và không chuyển đổi.
 
 3. pg_dump tạo bản sao logic của cơ sở dữ liệu theo cùng snapshot chỉ đọc với số liệu đối chiếu. Tệp gồm dữ liệu Auth và sinh trắc học, được mã hóa Fernet với khóa dẫn xuất từ mật khẩu qua scrypt và salt ngẫu nhiên. Không xuất tệp SQL rõ. Kiểm tra lại bằng restore từ bản sao cất riêng. Lệnh phục hồi thử giới hạn ở public, auth, face_private, faceid_private. Đối chiếu số dòng, giá trị hàng, cờ RLS, chính sách, hàm ngoài extension, ràng buộc và giá trị sequence. Chủ sở hữu được ánh xạ lại. Cần kiểm tra thêm quyền, trigger, view, dịch vụ Auth thật, role toàn cụm, extension, Vault, cấu hình và tệp Storage trước khi kết luận khôi phục đầy đủ. Docker giả lập chưa kiểm chứng các phụ thuộc riêng của Supabase. Không đưa bản sao lên dịch vụ công cộng.
 

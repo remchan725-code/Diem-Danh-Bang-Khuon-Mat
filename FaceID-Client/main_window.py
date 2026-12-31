@@ -69,11 +69,13 @@ def phan_loai_phan_hoi_quet(
             khoang_cach = r.get("khoang_cach")
             kc_str = f", kc={khoang_cach}" if khoang_cach is not None else ""
             chi_tiet.append(f"{r['ho_ten']} ({trang_thai}{kc_str})")
-        return ("thanh_cong", "Điểm danh thành công: " + ", ".join(chi_tiet))
+        return ("thanh_cong", "Chờ giảng viên xác nhận — " + ", ".join(chi_tiet))
 
     for result in cac_mat:
         if result.get("ket_qua") == "kiem_tra_song":
             return ("trung_tinh", result["message"])
+        if result.get("ket_qua") == "khong_ro_danh_tinh":
+            return ("tu_choi", result["message"])
         if result.get("ket_qua") in MA_LOI_ANH and result.get("message"):
             return ("anh_loi", result["message"])
     if any(r.get("ket_qua") in MA_LOI_ANH for r in cac_mat):
@@ -460,7 +462,7 @@ class ManHinhDiemDanhLive(QWidget):
             if dat_yeu_cau:
                 painter.setPen(but_xanh)
                 nhan = mat["ho_ten"]
-            elif mat.get("ket_qua") in ("kiem_tra_song", "nhieu_mat", "khong_dat_pad"):
+            elif mat.get("ket_qua") in ("kiem_tra_song", "nhieu_mat", "khong_dat_pad", "khong_ro_danh_tinh"):
                 painter.setPen(but_cam)
                 nhan = mat["message"]
             elif mat.get("ket_qua") in MA_LOI_ANH:

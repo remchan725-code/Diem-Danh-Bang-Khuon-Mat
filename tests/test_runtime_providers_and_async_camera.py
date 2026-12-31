@@ -82,11 +82,12 @@ class RuntimeProvidersTests(unittest.TestCase):
     def test_load_ai_model_switches_device_and_blocks_silent_gpu_fallback(self):
         fake_det_gpu = Mock()
         fake_det_gpu.session.get_providers.return_value = ["CUDAExecutionProvider", "CPUExecutionProvider"]
-        fake_model_gpu = Mock(det_model=fake_det_gpu, models={})
+        fake_model_gpu = Mock(det_model=fake_det_gpu, models={"recognition": fake_det_gpu})
 
         fake_det_cpu = Mock()
         fake_det_cpu.session.get_providers.return_value = ["CPUExecutionProvider"]
-        fake_model_cpu = Mock(det_model=fake_det_cpu, models={})
+        fake_model_cpu = Mock(det_model=fake_det_cpu, models={"recognition": fake_det_cpu})
+        mixed = Mock(det_model=fake_det_gpu, models={"recognition": fake_det_cpu})
 
         prev_app, prev_dev, prev_prov = core.app_ai, core._loaded_device, core._active_provider
         self.addCleanup(setattr, core, "app_ai", prev_app)
@@ -99,6 +100,7 @@ class RuntimeProvidersTests(unittest.TestCase):
              patch("insightface.app.FaceAnalysis", side_effect=[fake_model_gpu, fake_model_cpu, fake_model_cpu]) as fa:
             self.assertEqual(core.load_ai_model("auto"), "CUDAExecutionProvider")
             self.assertEqual(fa.call_count, 1)
+            self.assertEqual(fa.call_args.kwargs["allowed_modules"], ["detection", "recognition"])
             # Same mode uses cached model without reloading.
             self.assertEqual(core.load_ai_model("auto"), "CUDAExecutionProvider")
             self.assertEqual(fa.call_count, 1)
@@ -108,6 +110,11 @@ class RuntimeProvidersTests(unittest.TestCase):
             # Strict GPU mode rejects silent fallback to CPU.
             with self.assertRaises(RuntimeError):
                 core.load_ai_model("gpu")
+            fa.side_effect = [mixed, Mock(models={})]
+            with self.assertRaises(RuntimeError):
+                core.load_ai_model("gpu")
+            with self.assertRaisesRegex(RuntimeError, "ArcFace"):
+                core.load_ai_model("auto")
 
     def test_passive_configure_device_clears_cache_and_rejects_silent_fallback(self):
         prev_dev = passive._DEVICE

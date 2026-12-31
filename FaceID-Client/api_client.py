@@ -3,11 +3,13 @@ import os
 from threading import Lock
 from time import monotonic
 from urllib.parse import urlsplit
+from uuid import uuid4
  
 BASE_URL = os.getenv("BACKEND_API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
 
 _lock = Lock()
+_scan_session = uuid4().hex
 _access = _refresh = None
 _expires = 0
 
@@ -77,7 +79,8 @@ def lay_danh_sach_ca(lop_id: int) -> list:
 def goi_diem_danh(ca_hoc_id: int, frame_base64: str, loai_dot: str = "dau_gio") -> dict:
     r = _api("POST",
         f"{BASE_URL}/api/v1/diem-danh",
-        json={"ca_hoc_id": ca_hoc_id, "frame_base64": frame_base64, "loai_dot": loai_dot},
+        json={"ca_hoc_id": ca_hoc_id, "frame_base64": frame_base64, "loai_dot": loai_dot,
+              "device_id": _scan_session},
         timeout=5,
     )
     r.raise_for_status()

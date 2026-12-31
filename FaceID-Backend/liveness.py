@@ -24,6 +24,10 @@ class HeadChallenge:
         self.pending = {}
         self.lock = Lock()
 
+    def reset(self, key):
+        with self.lock:
+            self.pending.pop(key, None)
+
     def check(self, key, student, offset, frame_id):
         """Return a prompt until all steps pass. Consume the challenge on success."""
         with self.lock:

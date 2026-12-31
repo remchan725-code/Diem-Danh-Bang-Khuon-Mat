@@ -1,5 +1,47 @@
 # Thử nghiệm chống giả mạo khi điểm danh trực tuyến
 
+Xem [Mục 11 – Đo hiệu năng AI và thử tải liên tục](hieu-nang-ai.md) để chạy lại với CPU, DirectML và PostgreSQL tạm.
+
+## Kiểm thử 1:N cục bộ bằng dữ liệu giả
+
+Từ thư mục gốc trên Windows, dùng môi trường Python của dự án và Docker với ảnh `pgvector/pgvector:pg16`.
+
+```powershell
+$env:FACEID_QA_REAL_AI = '0'
+& ./tests/qa_biometrics.ps1
+```
+
+Kịch bản tạo PostgreSQL tạm trên máy, giả lập đăng nhập giảng viên, khuôn mặt và vector. Khi có `face-lab/anti-spoof-mn3.onnx`, bài thử còn chạy mô hình thụ động trên hai khung hình sọc giống nhau. Các bước quay đầu và điểm kiểm tra còn lại do bài thử quy định. Không suy ra tỷ lệ phát hiện gian lận từ dữ liệu này.
+
+- API chỉ so với mẫu của lớp. Nếu nhiều người cùng đạt khoảng cách nhỏ nhất trong ngưỡng 0,4 (sai số số học 1e-12), API trả `khong_ro_danh_tinh`, ghi từ chối không gắn tên và không thêm vào hàng chờ.
+- Trong chế độ kết hợp, mỗi khung phải đạt điểm thụ động tối thiểu 0,50 theo cấu hình mặc định. Mất mặt, nhiều mặt, lỗi AI, ảnh không đạt hay đổi người sẽ ngắt chuỗi. Nhìn thẳng để bắt đầu lại. Trạng thái tách theo giảng viên, ca và loại đợt, gắn với mã đợt và sinh viên.
+- Sau khi vượt thử thách, sinh viên vẫn phải chờ giảng viên xác nhận. Bài thử kiểm tra cả đầu giờ và cuối giờ. Chế độ thử không tự bật chống giả mạo cho máy chủ đang chạy.
+
+## Đo tải nhiều thiết bị cùng ca (01/01/2027)
+
+Chạy từ thư mục gốc với Docker đang hoạt động.
+
+```powershell
+$env:FACEID_QA_REAL_AI = '0'
+& ./tests/qa_biometrics.ps1 -AttendanceLoad
+```
+
+Mỗi tiến trình ứng dụng tạo một UUID ngẫu nhiên khi khởi động và gửi qua `device_id`. Máy chủ dùng mã này cùng giảng viên, ca và loại đợt để tách thử thách. Mã do máy khách cung cấp không chứng minh danh tính thiết bị. Máy khách cũ bỏ trống mã vẫn dùng chung trạng thái khi cùng tài khoản và đợt. Cần cập nhật cả ứng dụng và API. Trạng thái chỉ nằm trong một tiến trình máy chủ.
+
+Mỗi lượt đo dùng 100 sinh viên giả, đối sánh vector 512 chiều đã mã hóa, một tài khoản giảng viên và một ca riêng cho từng mức tải. Các thiết bị đồng loạt gửi một yêu cầu rồi chờ cả nhóm xong trước khi gửi tiếp. Trước mỗi mức tải, tất cả cùng quét một sinh viên để kiểm tra hàng chờ chỉ có một dòng. Bước này không tính vào thời gian đo.
+
+| Thiết bị | Yêu cầu mỗi lượt | Yêu cầu/giây | P50 (ms) | P95 (ms) | Cao nhất (ms) |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 64 | 13,90 | 66,3 | 98,0 | 140,8 |
+| 4 | 64 | 34,96 | 104,5 | 123,7 | 133,8 |
+| 8 | 64 | 45,71 | 162,1 | 195,3 | 204,8 |
+| 16 | 96 | 50,68 | 300,9 | 327,1 | 340,3 |
+| 32 | 192 | 50,09 | 600,7 | 705,8 | 797,5 |
+
+Tốc độ, P50 và P95 là trung vị của ba lượt đo. Cột cuối lấy giá trị lớn nhất cả ba lượt. Trong 1.440 yêu cầu đo, 294 lượt có điểm PAD thấp được từ chối đúng dự kiến. Đã kiểm tra kết quả từng yêu cầu, số nhật ký, hàng chờ và danh sách đầu giờ sau xác nhận. Bài thử kết hợp riêng dùng bốn thiết bị, ba máy hoàn tất và một máy bị ngắt do PAD.
+
+FastAPI TestClient gọi ứng dụng trong cùng tiến trình với PostgreSQL chạy trong Docker cục bộ. Giả lập Supabase Auth và kết quả AI. Độ trễ chưa gồm truyền ảnh qua mạng, suy luận mô hình hoặc thời gian người dùng quay đầu. Đây là thử tải ngắn theo đợt. Mốc 8 thiết bị phù hợp để thử tiếp với AI, chưa phải giới hạn triển khai.
+
 ## Hiệu chỉnh ngưỡng bằng camera (webcam laptop, USB hoặc DroidCam)
 
 Sau khi cài mô hình theo hướng dẫn bên dưới, kết nối camera (webcam laptop, USB hoặc DroidCam) rồi chạy từ thư mục gốc. Dùng `--list-cameras` để xem danh sách thiết bị nếu máy có nhiều camera.

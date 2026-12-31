@@ -31,10 +31,17 @@ def command(*args, data=b"", settings=None):
     env = {k: v for k, v in os.environ.items()
            if not k.upper().startswith(("PG", "FERNET_", "FACE_", "DATABASE_URL"))}
     if settings:
-        env.update({"PG" + k.upper(): str(v) for k, v in settings.items()})
+        env.update({("PGDATABASE" if k == "dbname" else "PG" + k.upper()): str(v)
+                    for k, v in settings.items()})
     result = subprocess.run(args, input=data, capture_output=True, env=env, timeout=180)
     if result.returncode:
-        raise RuntimeError(Path(args[0]).name + " failed")
+        # Never emit stderr, which can contain SQL, passwords or COPY rows.
+        reasons = (b"permission denied", b"invalid snapshot", b"does not exist",
+                   b"unsupported startup parameter", b"already exists",
+                   b"password authentication failed", b"certificate verify failed",
+                   b"connection refused", b"could not connect", b"timed out")
+        reason = next((s.decode() for s in reasons if s in result.stderr.lower()), "failed")
+        raise RuntimeError(Path(args[0]).name + " " + reason)
     return result.stdout
 
 
@@ -279,6 +286,40 @@ def test_probe(body, key):
     print("Local Vercel probe verified, wrong key and altered request blocked")
 
 
+@contextmanager
+def cloud_ca(path=None):
+    if path:
+        yield path
+        return
+    from tempfile import TemporaryDirectory
+    from urllib.request import urlopen
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+
+    url = "https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt"
+    with urlopen(url, timeout=12) as response:
+        cert = x509.load_pem_x509_certificate(response.read(16384))
+    if cert.fingerprint(hashes.SHA256()).hex() != "807025ad50d4ed219d2c9c7d299c004f824eb00cf7f65afef607d07b72e6cafa":
+        raise ValueError("Check Supabase CA")
+    from cryptography.hazmat.primitives.serialization import Encoding
+    with TemporaryDirectory() as folder:
+        root = Path(folder) / "supabase.crt"
+        root.write_bytes(cert.public_bytes(Encoding.PEM))
+        yield root
+
+
+def cloud_backup(path, secret, password, pool, ca=None):
+    if not password or pool not in (None, "aws-0", "aws-1"):
+        raise ValueError("Invalid connection")
+    host = (pool + "-ap-northeast-1.pooler.supabase.com" if pool
+            else "db." + PROJECT + ".supabase.co")
+    with cloud_ca(ca) as root:
+        source = dict(host=host, user="postgres." + PROJECT if pool else "postgres",
+                      port=5432, dbname="postgres", connect_timeout=12, sslmode="verify-full",
+                      sslrootcert=str(root), password=password)
+        backup(source, path, secret)
+
+
 def main():
     import getpass
     import warnings
@@ -303,16 +344,8 @@ def main():
     if args.action == "backup":
         if secret != getpass.getpass("Confirm backup passphrase: "):
             raise ValueError("Mismatch")
-        if not args.ca and not args.pool:
-            parser.error("Direct connection requires --ca")
-        import certifi
-        host = (args.pool + "-ap-northeast-1.pooler.supabase.com" if args.pool
-                else "db." + PROJECT + ".supabase.co")
-        source = dict(host=host, user="postgres." + PROJECT if args.pool else "postgres",
-                      port=5432, dbname="postgres", connect_timeout=10, sslmode="verify-full",
-                      sslrootcert=str(args.ca or certifi.where()),
-                      password=getpass.getpass("Supabase database password: "))
-        backup(source, args.file, secret)
+        cloud_backup(args.file, secret, getpass.getpass("Supabase database password: "),
+                     args.pool, args.ca)
         print("Encrypted backup written. Testing restore.")
     key = getpass.getpass("Original Fernet key: ") if args.check_key else None
     if args.check_key and (not key or key == secret):

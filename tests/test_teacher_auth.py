@@ -29,6 +29,7 @@ def identity(i):
 
 class TeacherTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, FACE_SCAN_POOL_SIZE="0"))
         self.enterContext(patch.dict(os.environ, FERNET_KEY=Fernet.generate_key().decode()))
         self.client = TestClient(main.app)
         self.addCleanup(self.client.close)
@@ -64,6 +65,14 @@ class TeacherTests(unittest.TestCase):
             api_client.lay_danh_sach_lop()
             self.assertEqual(token.call_args.kwargs["json"], {"refresh_token": "r"})
             self.assertEqual(req.call_args.kwargs["headers"]["Authorization"], "Bearer new")
+
+    def test_device_session_stable_across_frames(self):
+        with patch.object(api_client, "_api") as send:
+            for frame in ("AAAA", "AAAB"):
+                api_client.goi_diem_danh(1, frame)
+            first, second = [call.kwargs["json"]["device_id"] for call in send.call_args_list]
+            self.assertEqual(UUID(first).version, 4)
+            self.assertEqual(first, second)
 
     def prepare_classes(self):
         schema = "qa_" + uuid4().hex
@@ -103,6 +112,34 @@ class TeacherTests(unittest.TestCase):
                                            "app_metadata": identity(1)["app_metadata"]})
         return conn
 
+    def scan_config(self, conn):
+        config = conn.get_dsn_parameters()
+        return {**{k: config[k] for k in ("host", "port", "dbname", "user", "options")},
+                "password": os.environ["FACEID_QA_PASSWORD"]}
+
+    @unittest.skipUnless(os.getenv("FACEID_QA_PORT"), "Requires isolated local PostgreSQL with vector")
+    def test_scan_pool_isolation(self):
+        import db
+        conn = self.prepare_classes()
+        self.enterContext(patch.object(db, "_build_db_config", return_value=self.scan_config(conn)))
+        self.enterContext(patch.dict(os.environ, FACE_SCAN_POOL_SIZE="1"))
+        self.addCleanup(db.close_scan_pool)
+        self.client.headers["Authorization"] = "Bearer 1"
+        with db.scan_connection(db.get_connection) as first, first.cursor() as cur:
+            cur.execute("DELETE FROM PhanCongGiangVien")
+            # No spare connection: fail closed instead of bypassing permissions.
+            self.assertEqual(self.client.get(CLASSES).status_code, 503)
+        with db.scan_connection(db.get_connection) as reused, reused.cursor() as cur:
+            self.assertIs(reused, first)
+            cur.execute("SELECT count(*) FROM PhanCongGiangVien")
+            self.assertEqual(cur.fetchone()[0], 2)
+        self.assertEqual(self.client.get(CLASSES).status_code, 200)
+        with conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM PhanCongGiangVien WHERE lop_id=1")
+        self.assertEqual(self.client.get(CLASSES).status_code, 403)
+        db.close_scan_pool()
+        self.assertTrue(first.closed)
+
     @unittest.skipUnless(os.getenv("FACEID_QA_PORT"), "Requires isolated local PostgreSQL with vector")
     def test_pad_one_to_many(self):
         import base64
@@ -128,6 +165,7 @@ class TeacherTests(unittest.TestCase):
         ai = TestClient(core.app)
         self.addCleanup(ai.close)
         model = self.enterContext(patch.object(core, "app_ai"))
+        real_score = core.passive.real_score
         pad = self.enterContext(patch.object(core.passive, "real_score"))
         self.enterContext(patch.object(main.ai_core_client.httpx, "post",
             side_effect=lambda url, json, timeout: ai.post("/api/v1/process-frame", json=json)))
@@ -165,14 +203,43 @@ class TeacherTests(unittest.TestCase):
 
         end = base + "cuoi_gio"
         self.assertEqual(self.client.post(end + "/mo").status_code, 200)
-        pad.side_effect = [.81, .24, .85, .88, .93]
+        # Duplicate enrollment must not select the lowest student ID.
+        with conn, conn.cursor() as cur:
+            cur.execute("UPDATE SinhVien SET vector_khuon_mat=%s WHERE id=%s",
+                        (main.KeyRing().seal([1.] * 512), target))
+        model.get.return_value = [face(0, [1]*512)]
+        pad.side_effect = [.92]
+        tied, = scan("cuoi_gio", tile)
+        self.assertEqual(tied["ket_qua"], "khong_ro_danh_tinh")
+        self.assertNotIn("sinh_vien_id", tied)
+        with conn, conn.cursor() as cur:
+            cur.execute("SELECT sinh_vien_id,ly_do_tu_choi FROM NhatKyXacThuc ORDER BY id DESC LIMIT 1")
+            self.assertEqual(cur.fetchone(), (None, "khong_ro_danh_tinh"))
+            cur.execute("UPDATE SinhVien SET vector_khuon_mat=%s WHERE id=%s",
+                        (main.KeyRing().seal([-1.] * 511 + [1.]), target))
+        self.assertEqual(self.client.get(end + "/hang-cho").json(), [])
+
+        if core.passive.DEFAULT_PATH.is_file():
+            # Exercise the actual ONNX model on synthetic pixels. No ground truth.
+            model.get.return_value = [face(0, [-1]*512)]
+            pad.side_effect = real_score
+            with patch("main.head_challenge", main.HeadChallenge()), \
+                 patch.dict(os.environ, FACE_PAD_MODEL=str(core.passive.DEFAULT_PATH), FACE_PAD_DEVICE="cpu"):
+                for _ in range(2):
+                    static, = scan("cuoi_gio", tile)
+                    self.assertIn(static["ket_qua"], ("khong_dat_pad", "kiem_tra_song"))
+                self.assertEqual(self.client.get(end + "/hang-cho").json(), [])
+
+        pad.side_effect = [.81, .24, .85, .86, .87, .88, .93]
         with patch("main.head_challenge", main.HeadChallenge()), \
              patch("liveness.secrets.choice", return_value=1), \
-             patch("liveness.monotonic", side_effect=[0, 2, 3, 4]):
-            for i, nose in enumerate([56, 68, 68, 44, 56]):
+             patch("liveness.monotonic", side_effect=[0, 2, 3, 4, 5, 6]):
+            for i, nose in enumerate([56, 68, 68, 56, 68, 44, 56]):
                 model.get.return_value = [face(0, [-1]*512, nose)]
                 result, = scan("cuoi_gio", tile+i)
-                if i < 4:
+                if i == 2:
+                    self.assertIn("bắt đầu", result["message"])
+                if i < 6:
                     self.assertEqual(result["ket_qua"], "khong_dat_pad" if i == 1 else "kiem_tra_song")
                     self.assertEqual(self.client.get(end + "/hang-cho").json(), [])
                 else:
