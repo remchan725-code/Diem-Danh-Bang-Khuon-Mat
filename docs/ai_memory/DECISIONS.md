@@ -1,6 +1,6 @@
 # DECISIONS — Các Quyết Định Kiến Trúc Cốt Lõi (ADR)
 
-> **Cập nhật lần cuối:** 2027-01-01 (03:38)
+> **Cập nhật lần cuối:** 2027-01-01 (21:15)
 >
 > **Quy tắc file này:** Lưu *tại sao* nhóm chọn một thiết kế để AI Agent mới không tự ý "cải tiến ngược" phá vỡ thỏa thuận của nhóm hoặc góp ý GVHD. Chỉ giữ ADR còn hiệu lực (hoặc đánh dấu `Superseded`), giữ **≤ 180 dòng**.
 
@@ -17,8 +17,8 @@
 - **Lý do:** Giảm rủi ro nhận diện sai, đảm bảo trách nhiệm xác nhận thực tế của giảng viên.
 
 ## ADR-03: Lưu Song Song 2 Cột Vector & Khóa Tuyệt Đối Truy Cập Từ Trình Duyệt
-- **Ngày:** 2026-09-15 (siết bảo mật 2026-11-12, 2026-11-25, 2026-12-27)
-- **Quyết định:** Giữ cả `vector_tho VECTOR(512)` (truy vấn cosine `pgvector`) và `vector_khuon_mat BYTEA` (mã hóa Fernet). Khóa đọc ở mức cột (`REVOKE` + chỉ `GRANT SELECT` cột an toàn), thu hồi `DELETE` trực tiếp trên `SinhVien` từ `authenticated`, trình duyệt chỉ đọc qua `v_sinh_vien_an_toan` / `v_yeu_cau_khuon_mat_an_toan`. Không lưu ảnh mặt thô dài hạn.
+- **Ngày:** 2026-09-15 (siết bảo mật 2026-11-12, 2026-11-25, 2026-12-27; tiến hóa tiếp theo ADR-15)
+- **Quyết định:** Giữ cả `vector_tho VECTOR(512)` (truy vấn cosine `pgvector`) và `vector_khuon_mat BYTEA` (mã hóa Fernet) ở mốc Mục 10. Khóa đọc ở mức cột (`REVOKE` + chỉ `GRANT SELECT` cột an toàn), thu hồi `DELETE` trực tiếp trên `SinhVien` từ `authenticated`, trình duyệt chỉ đọc qua `v_sinh_vien_an_toan` / `v_yeu_cau_khuon_mat_an_toan`. Không lưu ảnh mặt thô dài hạn.
 - **Lý do:** Ngăn rò rỉ dữ liệu sinh trắc học qua khóa công khai trình duyệt mà vẫn giữ tốc độ tìm kiếm vector ở Backend.
 
 ## ADR-04: Quan Hệ Đa Lớp `LopHoc_SinhVien` (n-n) Song Song Với `SinhVien.lop_id`
@@ -35,9 +35,9 @@
 - **Ngày:** 2026-11-18 *(Cập nhật 2026-12-31 `3c82b06`: bật `Ignored Build Step` trên Vercel chặn auto-deploy từ `main`; phát hành Production thủ công sau khi kiểm tra `check_web_contract.sql`)*
 - **Quyết định:** Web chung 3 vai trò triển khai trên Vercel (`https://diem-danh-bang-khuon-mat.vercel.app/`), CSDL + Auth trên Supabase Cloud (`vvholtqyeyvvgcjyfsqq`). Điểm danh thời gian thực tại lớp dùng `FaceID-Client` + `FaceID-Backend` + AI Core cục bộ (GPU/CPU); sinh viên tự nộp mẫu khuôn mặt trên Web qua Vercel Python serverless (`face_engine.py` ONNX CPU) + `face_submit.sql`. Mọi phát hành Production phải đối chiếu tương thích RPC bằng `check_web_contract.sql` trước khi redeploy thủ công.
 
-## ADR-07: Ranh Giới Hợp Đồng AI Core & Chiến Lược Offline Tương Lai
-- **Ngày:** 2026-09-15 & 2026-11-01/12
-- **Quyết định:** Không tự ý đổi hợp đồng AI Core (`embedding` ↔ `vector`) khi chưa có sự thống nhất của 2 thành viên; chuyển đổi tại `FaceID-Backend/ai_core_client.py`. Chiến lược Offline tương lai dùng chung model `buffalo_l` + cache SQLite tối thiểu (`local_attendance_core.py`, hiện chưa nối GUI).
+## ADR-07: Ranh Giới Hợp Đồng AI Core & Chiến Lược Ngoại Tuyến SQLite
+- **Ngày:** 2026-09-15 & 2026-11-01/12 *(Cập nhật 2027-01-01 `aaaa24b`, `93eccb9`)*
+- **Quyết định:** Không tự ý đổi hợp đồng AI Core (`embedding` ↔ `vector`) khi chưa thống nhất giữa 2 thành viên; chuyển đổi tại `FaceID-Backend/ai_core_client.py`. Chế độ ngoại tuyến phía Client dùng chung model `buffalo_l` + SQLite mã hóa `LOCAL_FERNET_KEY` (`local_attendance_core.py`, đã nối vào `FaceID-Client` cho đủ 2 lượt và đồng bộ vào `HangChoDiemDanh` qua `/diem-danh/ma-sv`, ngừng đồng bộ khi phiên hết hiệu lực); chưa mở endpoint `/offline-cache` ở `FaceID-Backend` cho đến khi thống nhất chính sách bảo mật & audit.
 
 ## ADR-08: Giao Thức Chung `PROTOCOL.md` & Tách Kho Tri Thức AI Khỏi Nhật Ký Con Người
 - **Ngày:** 2026-11-25 *(Cập nhật 2026-12-26/27: `PROTOCOL.md` thay thế `AGENTS.md`, `CLAUDE.md`, `CODEX.md`)*
@@ -53,15 +53,15 @@
 - **Quyết định:** Hợp nhất Web Admin và cổng `sinh_vien` vào một ứng dụng Vanilla JS (ESM) + Vite + Supabase JS trong `FaceID-Administration/`. Mặc định giữ phiên trong tab khi F5 (`sessionStorage`), chỉ lưu qua lần mở trình duyệt sau khi người dùng chủ động chọn *"Ghi nhớ đăng nhập trên máy cá nhân"*, và luôn xác minh lại vai trò/trạng thái từ DB khi mở trang. Mọi ghi dữ liệu qua RPC có kiểm thử tích hợp bằng Docker QA (`qa-auth.js`).
 - **Lý do:** Một địa chỉ duy nhất, nhẹ, cân bằng giữa trải nghiệm khi tải lại trang và an toàn trên máy dùng chung, dễ kiểm soát RLS và kiểm thử tự động.
 
-## ADR-11: Xác Thực Giảng Viên Qua Supabase Auth + Bảng Quản Trị (Không Dùng Metadata)
-- **Ngày:** 2026-12-26 *(mở rộng 2026-12-28 cho `AdminDep` và `StudentDep` — đủ 14/14 route FastAPI)*
-- **Quyết định:** Backend xác minh Bearer token qua `SUPABASE_URL/auth/v1/user` (chỉ dùng publishable key, không service role) rồi kiểm tra trực tiếp `NguoiDungHeThong`, `PhanCongGiangVien` và `SinhVien.user_id` trong PostgreSQL với khóa `FOR SHARE`. Không dùng `app_metadata`/`user_metadata` để cấp quyền.
-- **Lý do:** Thu hồi quyền / đổi phân công có hiệu lực ngay lập tức trên cả Web Admin (RLS) và Backend mà không phụ thuộc thời hạn JWT cũ.
+## ADR-11: Xác Thực Qua Supabase Auth + Bảng Quản Trị (Không Dùng Metadata)
+- **Ngày:** 2026-12-26 *(mở rộng 2026-12-28 & 2027-01-01 cho đủ 19/19 route FastAPI kèm kiểm tra phiên)*
+- **Quyết định:** Backend xác minh Bearer token qua `SUPABASE_URL/auth/v1/user` (chỉ dùng publishable key, không service role) rồi kiểm tra trực tiếp `NguoiDungHeThong`, `PhanCongGiangVien`, `SinhVien.user_id` và sổ phiên `PhienGiangVien`/`auth.sessions` trong PostgreSQL với khóa `FOR SHARE`. Không dùng `app_metadata`/`user_metadata` để cấp quyền.
+- **Lý do:** Thu hồi quyền, đổi phân công hoặc đăng xuất từ xa có hiệu lực ngay lập tức trên cả Web Admin và Backend mà không phụ thuộc thời hạn JWT cũ.
 
 ## ADR-12: Tách Bộ Lọc Chất Lượng Ảnh, Chống Giả Mạo Thử Nghiệm (`FACE_LIVENESS`) & Kỷ Luật Hiệu Chỉnh Ngưỡng
 - **Ngày:** 2026-12-28 (`1987ab1`, `42c87f9`, `a1d512e`; `docs/face_benchmark.md`, `docs/liveness.md`)
 - **Quyết định:**
-  1. AI Core lọc độ sáng/độ nét từng khuôn mặt trước khi trả vector; tích hợp chống giả mạo trực tuyến theo 4 chế độ `FACE_LIVENESS` (`off` mặc định, `head_turn`, `passive` bằng `anti-spoof-mn3` ONNX CPU kiểm tra SHA-384, `hybrid`). Trọng số và log thực nghiệm đặt trong `/face-lab/` (gitignored), tuyệt đối không lưu hình camera hay vector vào log và không đưa lên Cloud.
+  1. AI Core lọc độ sáng/độ nét từng khuôn mặt trước khi trả vector; tích hợp chống giả mạo trực tuyến theo 4 chế độ `FACE_LIVENESS` (`off` mặc định, `head_turn`, `passive` bằng `anti-spoof-mn3` ONNX kiểm tra SHA-384, `hybrid`). Trọng số và log thực nghiệm đặt trong `/face-lab/` (gitignored), tuyệt đối không lưu hình camera hay vector vào log và không đưa lên Cloud.
   2. Giữ nguyên `FACE_LIVENESS=off`, `FACE_PAD_THRESHOLD=0.5`, `NGUONG_KHOP=0.4` cho đến khi thu đủ mẫu có sự đồng ý của nhiều người, đủ 4 nhóm (`live`/`print`/`screen`/`replay`), tách tập hiệu chỉnh khỏi tập đánh giá theo `PROTOCOL.md` Mục 16.
 - **Lý do:** Tránh công bố hoặc hạ ngưỡng theo cỡ mẫu nhỏ vài lượt, đảm bảo giá trị khoa học cho báo cáo NCKH và không làm hỏng luồng điểm danh Pha 1.
 
@@ -79,3 +79,11 @@
 - **Ngày:** 2026-12-30/31 (`a48698b`, `3c82b06`, `docs/bao-mat-sinh-trac-hoc.md`)
 - **Quyết định:** Hướng đích của Mục 10.1 là bỏ lưu `vector_tho` trong DB (chỉ giữ bản mã Fernet và so khớp cosine trong RAM tại Backend), mã hóa ảnh đối chiếu AES-256-GCM hạn 14 ngày kèm cron dọn mỗi 5 phút và cho sinh viên tự thu hồi (`THU_HOI_MAU`). **Cấm phát hành lẻ** Web, API hoặc SQL của Mục 10.1; chỉ chuyển đổi đồng bộ sau khi hoàn tất Mục 10.2 (sao lưu thật qua `tools/backup_window.py`, khôi phục cô lập và xác minh `FERNET_KEY` gốc).
 - **Lý do:** Tránh mất khả năng giải mã dữ liệu sinh trắc học thật hoặc gây lỗi lệch giao thức giữa Vercel và Supabase Cloud.
+
+## ADR-16: Chống Quá Tải AI, Đồng Bộ Ca Đa Thiết Bị & Vòng Đời Phiên Xuyên Suốt (Mục 11.1–11.13)
+- **Ngày:** 2027-01-01 (commits `93eccb9`, `a6df419`, `docs/thu-tai-gpu.md`, `docs/bao-mat-phien.md`)
+- **Quyết định:**
+  1. AI Core giới hạn 1 luồng suy luận + hàng đợi `FACE_AI_CAPACITY=16`, đầy trả `503 + Retry-After: 1` (không ghi lỗi sinh trắc học); Client giữ preview, giãn nhịp `2/4/8/16s` + jitter, đồng bộ ca mỗi 3 giây, **không tự lặp lại lệnh mở/chốt khi mất phản hồi** (chỉ đọc lại và đối chiếu `mo_luc`).
+  2. Quản lý phiên tập trung 3 vai trò qua `PhienGiangVien` + `faceid_security.guard()` (`pgrst.db_pre_request`) + xác minh lại trước ghi sau AI ở FastAPI và Vercel API; không lưu mật khẩu/token/ảnh vào sổ phiên.
+  3. Đối soát `auth.sessions` ghi `auth_end` (chạy theo phiên và qua tác vụ `pg_cron` 5 phút dưới vai trò giới hạn quyền `faceid_maintenance` không quyền bảng trực tiếp); mất tín hiệu `>= 24h` chỉ cảnh báo (cho phép nối lại khi còn quyền), web mất kiểm tra phiên `>= 60s` khóa màn hình chờ xác minh lại, nhật ký đóng `>= 90 ngày` chỉ thống kê/lọc và **không tự xóa**.
+- **Lý do:** Giữ nhất quán dữ liệu khi nhiều thiết bị thao tác đồng thời hoặc đứt mạng, chặn phiên đã thu hồi ngay cả sau làm mới token, và tránh xóa nhầm bằng chứng thu hồi/audit.
