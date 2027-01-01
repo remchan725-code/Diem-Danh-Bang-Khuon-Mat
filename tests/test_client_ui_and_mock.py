@@ -247,6 +247,89 @@ class ScanFeedbackTests(unittest.TestCase):
         self.assertIn("Không phát hiện khuôn mặt rõ ràng", live.nhan_ket_qua.text())
         self.assertIn(ui.MAU_PHAN_HOI["anh_loi"], live.nhan_ket_qua.styleSheet())
 
+        loai_off, msg_off = ui.phan_loai_phan_hoi_quet(
+            {"ket_qua": [{"nhan_dien": True, "ho_ten": "Nam", "ket_qua": "thanh_cong", "khoang_cach": 0.15}]}
+        )
+        self.assertEqual(loai_off, "thanh_cong")
+        self.assertIn("Ngoại tuyến (SQLite)", msg_off)
+        self.assertIn("chờ đồng bộ", msg_off)
+
+    def test_offline_ui_cache_record_sync_and_clear_workflow(self):
+        import tempfile
+        from cryptography.fernet import Fernet
+        from local_attendance_core import LocalAttendanceStore
+
+        mock_api_client.reset_demo_state()
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        store = LocalAttendanceStore(
+            Path(temp_dir.name) / "offline_ui.sqlite3",
+            Fernet.generate_key(),
+        )
+        window = ui.CuaSoChinh(debug=False)
+        self.addCleanup(window.close)
+        window._offline_store = store
+        window.show()
+
+        # 1. Tải cache lớp 1 từ mock_api_client vào SQLite mã hóa.
+        start = window.man_bat_dau
+        start.combo_lop.blockSignals(True)
+        start.combo_lop.addItem("D21CQCN01-N (Demo)", 1)
+        start.combo_lop.blockSignals(False)
+        with patch.object(ui, "api_client", mock_api_client), \
+             patch.object(ui.QMessageBox, "information"):
+            start.tai_cache_offline()
+            _wait_until(lambda: not start.co_tac_vu_dang_chay())
+        self.assertEqual(store.cache_summary()["sessions"], 2)
+        self.assertEqual(store.cache_summary()["students"], 4)
+
+        # 2. Vào thẳng chế độ ngoại tuyến từ màn hình vai trò (không cần đăng nhập).
+        window.vao_che_do_offline()
+        self.assertIs(window.stack.currentWidget(), start)
+        self.assertTrue(start._offline_mode_only)
+        self.assertFalse(start.nut_bat_dau.isEnabled())
+
+        # 3. Điểm danh ngoại tuyến bằng Mã SV (lượt đầu giờ) -> lưu pending trong SQLite.
+        start.phuong_thuc.setCurrentIndex(0)  # ma_sv
+        start.bat_dau_offline()
+        live = window.man_diem_danh
+        self.assertIs(window.stack.currentWidget(), live)
+        self.assertTrue(live.offline)
+        self.assertFalse(live.nut_mo_dot.isVisible())
+        self.assertTrue(live.banner_offline.isVisible())
+        live.ma_sv.setText("B21DCCN001")
+        live.gui_ma()
+        _wait_until(lambda: not live.co_tac_vu_dang_chay())
+        self.assertIn("[Offline]", live.nhan_ket_qua.text())
+        self.assertEqual(store.cache_summary()["pending"], 1)
+
+        # Xem bản ghi cục bộ + quay lại màn chọn ca.
+        with patch.object(ui.QMessageBox, "information") as info:
+            live.xem_hang_cho()
+            _wait_until(lambda: not live.co_tac_vu_dang_chay())
+        info.assert_called_once()
+        self.assertIn("B21DCCN001", info.call_args[0][2])
+        live.ket_thuc()
+        self.assertIs(window.stack.currentWidget(), start)
+
+        # 4. Khi có mạng trở lại: mở lượt ở mock server rồi đồng bộ pending vào HangChoDiemDanh.
+        ca_id = int(store.get_pending_attendance()[0]["ca_hoc_id"])
+        mock_api_client.mo_dot_diem_danh(ca_id, "dau_gio")
+        with patch.object(ui, "api_client", mock_api_client), \
+             patch.object(ui.QMessageBox, "information"):
+            start.dong_bo_offline()
+            _wait_until(lambda: not start.co_tac_vu_dang_chay())
+        self.assertEqual(store.cache_summary()["pending"], 0)
+        hang_cho = mock_api_client.lay_hang_cho_diem_danh(ca_id, "dau_gio")
+        self.assertEqual([item["ma_sv"] for item in hang_cho], ["B21DCCN001"])
+
+        # 5. Xóa cache sinh trắc học tạm trên máy.
+        with patch.object(ui.QMessageBox, "question", return_value=ui.QMessageBox.StandardButton.Yes), \
+             patch.object(ui.QMessageBox, "information"):
+            start.xoa_cache_offline()
+        self.assertEqual(store.cache_summary()["students"], 0)
+        self.assertEqual(store.cache_summary()["sessions"], 0)
+
 
 class MockApiClientContractTests(unittest.TestCase):
     def setUp(self):

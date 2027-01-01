@@ -1,6 +1,6 @@
 # KNOWN_ISSUES — Lỗi Biên, Nợ Kỹ Thuật & Mục Chưa Kiểm Chứng
 
-> **Cập nhật lần cuối:** 2027-01-01 (12:18, hoàn tất Mục 14 cục bộ, chờ Docker QA)
+> **Cập nhật lần cuối:** 2027-01-01 (20:15, nối offline SQLite vào PyQt Client)
 >
 > **Quy tắc file này:** Theo dõi các lỗi đã biết, rủi ro bảo mật và phần chưa test thật. **Xóa ngay** mục nào đã xử lý + xác minh xong; **không tự ý sửa ngoài phạm vi task** trừ khi chủ dự án yêu cầu. Giữ **≤ 120 dòng**.
 
@@ -35,5 +35,5 @@
 ## 3. Tạm Thời / Dọn Dẹp Về Sau
 
 7. **[Tài liệu — Xác minh file Word bị xóa]** Commit `ddeadcf` đã xóa `docs/Mẫu 5 - Thuyết minh đề tài NCKH SV.docx` (73 KB); cần xác nhận với đồng đội xem cố tình dọn hay cần khôi phục từ `fa079be`.
-8. **[Offline SQLite — Chưa nối GUI]** `FaceID-Client/local_attendance_core.py` đạt 6/6 unit test nhưng chưa ghép vào `main_window.py` và chưa có luồng đồng bộ lên server (cũng chưa có lọc chất lượng ảnh/PAD như nhánh online).
+8. **[Offline SQLite — Giới hạn phía Backend & chống giả mạo]** `FaceID-Client` đã nối hoàn chỉnh chế độ ngoại tuyến SQLite (2 lượt, mã hóa `LOCAL_FERNET_KEY`, đồng bộ vào `HangChoDiemDanh`, xóa cache và hỗ trợ `--mock`). Hiện **Nhập mã SV ngoại tuyến** chạy ngay với Backend hiện có; riêng **Camera ngoại tuyến** chờ bổ sung endpoint có kiểm soát `/api/v1/lop-hoc/{lop_id}/offline-cache` ở `FaceID-Backend` (chưa đụng Backend để tránh xung đột với đồng đội) và chế độ offline chưa tích hợp chống giả mạo PAD/quay đầu.
 9. **[Cấu hình local]** `FaceID-Backend/db.py` giữ mặc định `DB_PORT = "5433"`, còn `FaceID-Database/docker-compose.yml` map `5434` (`attendance_db`); khi chạy Docker Compose hoặc Supabase cần đặt biến `DB_*` (và `DB_SSLMODE`/`PGSSLMODE=require` cho Supabase). Nhánh `appmod/typescript-upgrade-20261229124232` trên remote cần dọn khi đã chắc chắn không dùng.

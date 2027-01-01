@@ -1,6 +1,6 @@
 # ARCHITECTURE — Bản Đồ Kỹ Thuật Hệ Thống (Cho AI Agent)
 
-> **Cập nhật lần cuối:** 2027-01-01 (12:18, bổ sung Mục 14 `auth_logs.sql` & `auth_logs.js`)
+> **Cập nhật lần cuối:** 2027-01-01 (20:15, nối chế độ ngoại tuyến SQLite vào `FaceID-Client/`)
 >
 > **Quy tắc file này:** Mô tả chính xác kiến trúc, schema, API và lệnh chạy **hiện đang tồn tại trong code**. Luôn cập nhật in-place khi thêm/đổi bảng, endpoint hoặc file lõi; giữ **≤ 220 dòng**.
 
@@ -26,7 +26,7 @@
 | :--- | :--- | :--- | :--- |
 | `FaceID-Database/` | Schema, migration, RPC quản trị, kiểm tra hợp đồng, Docker Compose | PostgreSQL 16 + `pgvector`, Supabase RLS/RPC | Cloud đang ở **Mục 10** (`20261229102514` + `face_submit.sql`); thêm `check_web_contract.sql` kiểm tra chữ ký RPC chỉ đọc; nhóm chờ Mục 10.1 (`biometric_privacy.sql`, `biometric_schedule.sql`, `link_auth_email.sql`) chưa chạy Cloud |
 | `FaceID-Backend/` | API điểm danh/quản trị (14/14 route auth), giải mã so khớp RAM (Mục 10.1), pool kết nối, chống giả mạo online, AI service | Python 3.12+, FastAPI, `psycopg2`, `cryptography`, `insightface`, `onnxruntime` | `:8000` (`teacher_auth.py`, `liveness.py`, `biometrics.py`, `db.py` có `DB_SSLMODE` + `FACE_SCAN_POOL_SIZE` mặc định `0`, ghi `diem_song`, tách `device_id`, chặn `khong_ro_danh_tinh`); `:8001` (`ai_service/{insightface_run,passive,runtime_providers}.py` chỉ nạp SCRFD+ArcFace, CUDA/ROCm/DirectML/CoreML → CPU) |
-| `FaceID-Client/` | Ứng dụng máy điểm danh desktop | PyQt6 (`ApiTaskWorker`, `GuiMaWorker`, `camera_worker.py` luồng AI bất đồng bộ), OpenCV, SQLite | Hỗ trợ **Mã sinh viên** & **Webcam/USB/DroidCam**, `api_client.py` phát UUID `device_id` theo tiến trình, 3 trạng thái phản hồi + `kiem_tra_song`/`khong_dat_pad`, xuất CSV; `mock_api_client.py` đủ hợp đồng 2 lượt; `local_attendance_core.py` chưa nối GUI |
+| `FaceID-Client/` | Ứng dụng máy điểm danh desktop (Online + Offline SQLite) | PyQt6 (`ApiTaskWorker`, `GuiMaWorker`, `camera_worker.py` luồng AI bất đồng bộ), OpenCV, SQLite + Fernet (`LOCAL_FERNET_KEY`) | Hỗ trợ **Mã sinh viên** & **Webcam/USB/DroidCam**, `api_client.py` phát UUID `device_id` + `tai_cache_offline`, chế độ **Ngoại tuyến SQLite** 2 lượt (`dau_gio`/`cuoi_gio`), đồng bộ vào `HangChoDiemDanh` qua `/diem-danh/ma-sv` và nút xóa cache khuôn mặt; `mock_api_client.py` giữ đủ `--mock` online + demo offline |
 | `FaceID-Administration/` | 1 web chung 3 vai trò *(trong monorepo)* | Vanilla JS (ESM), Vite `8.4.6`, `@supabase/supabase-js`, `write-excel-file`, Playwright, Vercel Python API | Production `https://diem-danh-bang-khuon-mat.vercel.app/` đang ghim **`260cef2`** (`Ignored Build Step` chặn auto-deploy từ `main`); 10 màn hình + `/api/v1/yeu-cau-khuon-mat.py` + `biometric_keys.py`; giữ phiên trong tab (`sessionStorage`) + tùy chọn ghi nhớ máy cá nhân |
 | `tools/` | Thu mẫu, benchmark AI/PAD & công cụ sao lưu/chuyển đổi sinh trắc học | Python, PyQt6, `insightface`, `onnxruntime`, `cryptography` | Nhóm thực nghiệm (`pad_calibration`, `liveness_lab`, `benchmark_ai_core`, `face_benchmark`, `face_trials`, `capture_faces`) + nhóm vận hành Mục 10.1/10.2 (`backup_window`, `recovery_drill`, `migrate_biometrics`, `fernet_probe`); dữ liệu nằm trong `/face-lab/` (gitignored) |
 
@@ -77,14 +77,14 @@
 - **Client:** `FaceID-Client/{main_window,api_client,camera_worker,local_attendance_core,mock_api_client}.py`.
 - **Database:** `FaceID-Database/{schema_postgres,migration_2026_11_25_phase1_sync,admin_functions,student_admin,teacher_admin,class_admin,session_admin,teacher_permissions,account_admin,admin_audit,audit_scope,auth_logs,face_submit,biometric_privacy,biometric_schedule,link_auth_email,check_web_contract,migration_attendance_by_code,inspect_supabase_schema}.sql`, `migration_admin_from_8.psql`, `docker-compose.yml`.
 - **Web Admin:** `FaceID-Administration/{index.html,main,data,dashboard,classroom,sessions,students,teachers,accounts,audit,auth_logs,reports,faces,capture}.js`, `style.css`, `face_engine.py`, `biometric_keys.py`, `api/v1/yeu-cau-khuon-mat.py`, `smoke.js`, `qa-{auth,faces,load,preview}.js`, `README.md`, `package.json`.
-- **Tools & Tests:** `tools/{capture_faces,face_trials,face_benchmark,liveness_lab,pad_calibration,benchmark_ai_core,backup_window,recovery_drill,migrate_biometrics,fernet_probe}.py`; 17 file `tests/test_*.py` (93 tests), `qa_biometrics.ps1`, `qa_attendance_load.py`, `face_stack.py`, `qa_certificate.py`, `admin_{migration,functions}.psql`.
+- **Tools & Tests:** `tools/{capture_faces,face_trials,face_benchmark,liveness_lab,pad_calibration,benchmark_ai_core,backup_window,recovery_drill,migrate_biometrics,fernet_probe}.py`; 17 file `tests/test_*.py` (100 tests), `qa_biometrics.ps1`, `qa_attendance_load.py`, `face_stack.py`, `qa_certificate.py`, `admin_{migration,functions}.psql`.
 
 ---
 
 ## 5. Lệnh Chạy & Kiểm Thử Chuẩn (Windows PowerShell 5.1)
 
 ```powershell
-# 1. Bộ kiểm thử Python chuẩn (93 tests: 89 local + 4 PG QA) & diff check
+# 1. Bộ kiểm thử Python chuẩn (100 tests: 96 local + 4 PG QA) & diff check
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 git diff --check
 

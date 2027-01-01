@@ -26,6 +26,15 @@ if USE_MOCK:
 else:
     import api_client
 from camera_worker import CameraWorker, lay_danh_sach_camera
+from local_attendance_core import (
+    CachedSession,
+    CachedStudent,
+    LocalAttendanceCore,
+    LocalAttendanceStore,
+    MODEL_VERSION,
+    default_database_path,
+    sync_pending_attendance,
+)
 
 
 MA_LOI_ANH = {"anh_mo", "anh_loi", "khong_ro_mat", "nhieu_mat", "khong_dat_pad"}
@@ -60,16 +69,23 @@ def phan_loai_phan_hoi_quet(
     da_nhan = [r for r in cac_mat if r.get("nhan_dien")]
     if da_nhan:
         chi_tiet = []
+        offline_codes = {"thanh_cong", "da_diem_danh_roi"}
+        la_offline = all(r.get("ket_qua") in offline_codes for r in da_nhan)
         for r in da_nhan:
-            trang_thai = (
-                "đã có trong hàng chờ"
-                if r.get("ket_qua") == "da_vao_hang_cho"
-                else "đã vào hàng chờ"
-            )
+            kq = r.get("ket_qua")
+            if kq == "thanh_cong":
+                trang_thai = "đã ghi cục bộ (chờ đồng bộ)"
+            elif kq == "da_diem_danh_roi":
+                trang_thai = "đã ghi cục bộ trước đó"
+            elif kq == "da_vao_hang_cho":
+                trang_thai = "đã có trong hàng chờ"
+            else:
+                trang_thai = "đã vào hàng chờ"
             khoang_cach = r.get("khoang_cach")
             kc_str = f", kc={khoang_cach}" if khoang_cach is not None else ""
             chi_tiet.append(f"{r['ho_ten']} ({trang_thai}{kc_str})")
-        return ("thanh_cong", "Chờ giảng viên xác nhận — " + ", ".join(chi_tiet))
+        tien_to = "Ngoại tuyến (SQLite) — " if la_offline else "Chờ giảng viên xác nhận — "
+        return ("thanh_cong", tien_to + ", ".join(chi_tiet))
 
     for result in cac_mat:
         if result.get("ket_qua") == "kiem_tra_song":
@@ -117,6 +133,9 @@ class ManHinhBatDauCa(QWidget):
         self._lop_worker = None
         self._ca_worker = None
         self._export_worker = None
+        self._offline_worker = None
+        self._offline_mode_only = False
+        self.offline_store_getter = None
         self._ca_request_seq = 0
         layout = QVBoxLayout(self)
 
@@ -148,6 +167,33 @@ class ManHinhBatDauCa(QWidget):
         self.nhan_trang_thai = QLabel("")
         layout.addWidget(self.nhan_trang_thai)
 
+        hop_offline = QGroupBox("Chế độ ngoại tuyến (SQLite mã hóa)")
+        bo_cuc_offline = QVBoxLayout(hop_offline)
+        self.nhan_offline = QLabel("Chưa kiểm tra bộ nhớ đệm ngoại tuyến.")
+        self.nhan_offline.setWordWrap(True)
+        bo_cuc_offline.addWidget(self.nhan_offline)
+
+        hang_off_1 = QHBoxLayout()
+        self.nut_tai_cache = QPushButton("Tải cache lớp")
+        self.nut_tai_cache.clicked.connect(self.tai_cache_offline)
+        hang_off_1.addWidget(self.nut_tai_cache)
+
+        self.nut_vao_offline = QPushButton("Điểm danh ngoại tuyến")
+        self.nut_vao_offline.clicked.connect(self.bat_dau_offline)
+        hang_off_1.addWidget(self.nut_vao_offline)
+        bo_cuc_offline.addLayout(hang_off_1)
+
+        hang_off_2 = QHBoxLayout()
+        self.nut_dong_bo_offline = QPushButton("Đồng bộ bản ghi chờ")
+        self.nut_dong_bo_offline.clicked.connect(self.dong_bo_offline)
+        hang_off_2.addWidget(self.nut_dong_bo_offline)
+
+        self.nut_xoa_cache = QPushButton("Xóa cache trên máy")
+        self.nut_xoa_cache.clicked.connect(self.xoa_cache_offline)
+        hang_off_2.addWidget(self.nut_xoa_cache)
+        bo_cuc_offline.addLayout(hang_off_2)
+        layout.addWidget(hop_offline)
+
         layout.addWidget(QLabel(
             "Quản lý lớp học, sinh viên và phân công giảng viên thực hiện trên "
             "Web quản trị (FaceID Admin)."
@@ -166,6 +212,8 @@ class ManHinhBatDauCa(QWidget):
         self._ca_request_seq += 1
 
     def nap_danh_sach_lop(self, danh_sach: list):
+        self._offline_mode_only = False
+        self._cap_nhat_nut_online(True)
         self.combo_lop.blockSignals(True)
         self.combo_lop.clear()
         for lop in danh_sach:
@@ -174,6 +222,225 @@ class ManHinhBatDauCa(QWidget):
         self.combo_ca.clear()
         if danh_sach:
             self.doi_lop()
+        self.cap_nhat_trang_thai_offline()
+
+    def _cap_nhat_nut_online(self, online: bool):
+        self.nut_bat_dau.setEnabled(online)
+        self.bao_cao.setEnabled(online)
+        self.nut_tai_cache.setEnabled(online)
+        self.nut_dong_bo_offline.setEnabled(online)
+
+    def _lay_store_offline(self, bao_loi: bool = True):
+        if not callable(self.offline_store_getter):
+            return None
+        try:
+            return self.offline_store_getter()
+        except Exception as exc:
+            if bao_loi:
+                QMessageBox.warning(self, "Chế độ ngoại tuyến", str(exc))
+            return None
+
+    def cap_nhat_trang_thai_offline(self):
+        store = self._lay_store_offline(bao_loi=False)
+        if store is None:
+            self.nhan_offline.setText(
+                "Chưa cấu hình LOCAL_FERNET_KEY (cần thiết lập biến môi trường để dùng SQLite ngoại tuyến)."
+            )
+            self.nut_dong_bo_offline.setText("Đồng bộ bản ghi chờ")
+            return
+        try:
+            info = store.cache_summary()
+            self.nhan_offline.setText(
+                f"SQLite cục bộ: {info['sessions']} ca đã cache · "
+                f"{info['students']} mẫu SV mã hóa · {info['pending']} bản ghi chờ đồng bộ."
+            )
+            self.nut_dong_bo_offline.setText(f"Đồng bộ bản ghi chờ ({info['pending']})")
+        except Exception as exc:
+            self.nhan_offline.setText(f"Lỗi đọc SQLite ngoại tuyến: {exc}")
+
+    def nap_tu_cache_offline(self, store: LocalAttendanceStore) -> bool:
+        """Nạp danh sách lớp & ca học trực tiếp từ SQLite khi máy mất mạng."""
+        sessions = store.get_cached_sessions()
+        if not sessions:
+            return False
+        self._offline_mode_only = True
+        self._cap_nhat_nut_online(False)
+        self.combo_lop.blockSignals(True)
+        self.combo_lop.clear()
+        seen_lops: dict[str, str] = {}
+        for ca in sessions:
+            lid = str(ca["lop_id"])
+            if lid not in seen_lops:
+                seen_lops[lid] = ca.get("ten_lop") or f"Lớp #{lid}"
+                self.combo_lop.addItem(seen_lops[lid], lid)
+        self.combo_lop.blockSignals(False)
+        self._nap_ca_tu_cache_theo_lop(store)
+        self.cap_nhat_trang_thai_offline()
+        return True
+
+    def _nap_ca_tu_cache_theo_lop(self, store: LocalAttendanceStore):
+        lop_id = self.combo_lop.currentData()
+        self.combo_ca.clear()
+        if lop_id is None:
+            return
+        for ca in store.get_cached_sessions():
+            if str(ca["lop_id"]) == str(lop_id):
+                self.combo_ca.addItem(f"{ca['ngay']} - {ca['gio_bat_dau']} [Offline]", ca["ca_hoc_id"])
+
+    def tai_cache_offline(self):
+        if self._offline_worker is not None:
+            return
+        lop_id = self.combo_lop.currentData()
+        if lop_id is None:
+            QMessageBox.information(self, "Tải cache lớp", "Hãy chọn một lớp trước.")
+            return
+        store = self._lay_store_offline(bao_loi=True)
+        if store is None:
+            return
+        ten_lop = self.combo_lop.currentText()
+        self.nut_tai_cache.setEnabled(False)
+        self.nhan_trang_thai.setText("Đang tải và mã hóa cache ngoại tuyến…")
+
+        def thuc_hien():
+            payload = api_client.tai_cache_offline(int(lop_id), ten_lop)
+            sessions = [
+                CachedSession(
+                    ca_hoc_id=str(s["ca_hoc_id"]),
+                    lop_id=str(s["lop_id"]),
+                    ngay=str(s["ngay"]),
+                    gio_bat_dau=str(s["gio_bat_dau"]),
+                    gio_ket_thuc=s.get("gio_ket_thuc"),
+                    ten_lop=str(s.get("ten_lop") or ten_lop),
+                )
+                for s in payload.get("sessions", [])
+            ]
+            store.replace_session_cache(sessions)
+            students_raw = payload.get("students") or []
+            if students_raw:
+                students = [
+                    CachedStudent(
+                        sinh_vien_id=str(st["sinh_vien_id"]),
+                        ma_sv=str(st["ma_sv"]),
+                        ho_ten=str(st["ho_ten"]),
+                        embedding=st.get("embedding", st.get("vector")),
+                        vector_version=str(st.get("vector_version") or MODEL_VERSION),
+                    )
+                    for st in students_raw
+                ]
+                store.replace_student_cache(students)
+            return payload
+
+        worker = ApiTaskWorker(self, thuc_hien)
+        self._offline_worker = worker
+        self._tac_vu_dang_chay.add(worker)
+
+        def xong():
+            self._tac_vu_dang_chay.discard(worker)
+            if self._offline_worker is worker:
+                self._offline_worker = None
+            self.nut_tai_cache.setEnabled(not self._offline_mode_only)
+            self.nhan_trang_thai.setText("")
+            worker.deleteLater()
+            if getattr(self.window(), "_cho_dong", False):
+                _thong_bao_dong_neu_cho(self)
+                return
+            self.cap_nhat_trang_thai_offline()
+            if worker.error is not None:
+                QMessageBox.warning(self, "Không tải được cache", str(worker.error))
+                return
+            QMessageBox.information(self, "Đã tải cache ngoại tuyến", worker.result.get("note", "Hoàn tất."))
+
+        worker.finished.connect(xong)
+        worker.start()
+
+    def bat_dau_offline(self):
+        store = self._lay_store_offline(bao_loi=True)
+        if store is None:
+            return
+        ca_hoc_id = self.combo_ca.currentData()
+        if ca_hoc_id is None or not store.has_cached_session(str(ca_hoc_id)):
+            cached = store.get_cached_sessions()
+            if not cached:
+                QMessageBox.information(
+                    self,
+                    "Chưa có cache ngoại tuyến",
+                    "Hãy bấm 'Tải cache lớp' khi đang có mạng trước khi vào chế độ ngoại tuyến.",
+                )
+                return
+            ca_hoc_id = cached[0]["ca_hoc_id"]
+        camera_id = 0
+        if self.combo_camera.currentData() is not None:
+            camera_id = self.combo_camera.currentData()
+        use_camera = self.phuong_thuc.currentData() == "camera"
+        self.chuyen_man_hinh(
+            "diem_danh_live_offline",
+            str(ca_hoc_id),
+            camera_id if use_camera else None,
+        )
+
+    def dong_bo_offline(self):
+        if self._offline_worker is not None:
+            return
+        store = self._lay_store_offline(bao_loi=True)
+        if store is None:
+            return
+        if store.cache_summary()["pending"] == 0:
+            QMessageBox.information(self, "Đồng bộ ngoại tuyến", "Không có bản ghi nào đang chờ đồng bộ.")
+            return
+        self.nut_dong_bo_offline.setEnabled(False)
+        self.nhan_trang_thai.setText("Đang đồng bộ bản ghi ngoại tuyến vào hàng chờ…")
+        worker = ApiTaskWorker(self, sync_pending_attendance, store, api_client.gui_ma_sv)
+        self._offline_worker = worker
+        self._tac_vu_dang_chay.add(worker)
+
+        def xong():
+            self._tac_vu_dang_chay.discard(worker)
+            if self._offline_worker is worker:
+                self._offline_worker = None
+            self.nut_dong_bo_offline.setEnabled(not self._offline_mode_only)
+            self.nhan_trang_thai.setText("")
+            worker.deleteLater()
+            if getattr(self.window(), "_cho_dong", False):
+                _thong_bao_dong_neu_cho(self)
+                return
+            self.cap_nhat_trang_thai_offline()
+            if worker.error is not None:
+                QMessageBox.warning(self, "Lỗi đồng bộ", str(worker.error))
+                return
+            kq = worker.result
+            chi_tiet = (
+                f"Đã đẩy {kq['thanh_cong']}/{kq['tong']} bản ghi vào Hàng chờ điểm danh.\n"
+                f"Còn chờ đồng bộ: {kq['con_cho']}."
+            )
+            if kq["loi"]:
+                chi_tiet += "\n\nCác mục cần kiểm tra (nhớ mở lượt đầu/cuối giờ trước khi đồng bộ):\n" + "\n".join(kq["loi"][:10])
+                QMessageBox.warning(self, "Đồng bộ hoàn tất một phần", chi_tiet)
+            else:
+                chi_tiet += "\n\nLưu ý: Vào màn điểm danh để giảng viên xem hàng chờ và xác nhận chốt lượt."
+                QMessageBox.information(self, "Đồng bộ thành công", chi_tiet)
+
+        worker.finished.connect(xong)
+        worker.start()
+
+    def xoa_cache_offline(self):
+        store = self._lay_store_offline(bao_loi=True)
+        if store is None:
+            return
+        info = store.cache_summary()
+        if info["sessions"] == 0 and info["students"] == 0:
+            QMessageBox.information(self, "Xóa cache", "Không có cache lớp/mẫu khuôn mặt nào trên máy.")
+            return
+        ans = QMessageBox.question(
+            self,
+            "Xóa cache khuôn mặt trên máy",
+            f"Xóa {info['sessions']} ca học và {info['students']} mẫu khuôn mặt mã hóa khỏi thiết bị này?\n"
+            f"(Giữ nguyên {info['pending']} bản ghi điểm danh đang chờ đồng bộ.)",
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        store.clear_biometric_cache()
+        self.cap_nhat_trang_thai_offline()
+        QMessageBox.information(self, "Đã xóa cache", "Đã xóa sạch mẫu khuôn mặt và danh sách ca tạm trên máy.")
 
     def xuat_chuyen_can(self):
         if self._export_worker is not None:
@@ -290,6 +557,11 @@ class ManHinhBatDauCa(QWidget):
         self.doi_phuong_thuc()
 
     def doi_lop(self):
+        if self._offline_mode_only:
+            store = self._lay_store_offline(bao_loi=False)
+            if store is not None:
+                self._nap_ca_tu_cache_theo_lop(store)
+            return
         lop_id = self.combo_lop.currentData()
         self._ca_request_seq += 1
         seq = self._ca_request_seq
@@ -359,10 +631,24 @@ class ManHinhDiemDanhLive(QWidget):
         self.worker = None
         self.ca_hoc_id = None
         self.camera_id = 0
+        self.offline = False
+        self.offline_store = None
+        self._offline_core = None
         self.cac_khuon_mat_hien_tai = []
         self.loai_dot = "dau_gio"
 
         layout = QVBoxLayout(self)
+
+        self.banner_offline = QLabel(
+            "CHẾ ĐỘ NGOẠI TUYẾN (SQLite mã hóa) — Ghi nhận tạm trên máy, không cần mạng. "
+            "Nhớ đồng bộ vào Hàng chờ và xác nhận chốt lượt khi có mạng lại."
+        )
+        self.banner_offline.setWordWrap(True)
+        self.banner_offline.setStyleSheet(
+            "background:#fffbeb;color:#92400e;border:1px solid #fcd34d;border-radius:6px;padding:8px;font-weight:600;"
+        )
+        self.banner_offline.setVisible(False)
+        layout.addWidget(self.banner_offline)
 
         self.nhan_camera = QLabel("Đang chờ camera...")
         self.nhan_camera.setMinimumHeight(360)
@@ -412,25 +698,56 @@ class ManHinhDiemDanhLive(QWidget):
         self.nhan_ket_qua.setStyleSheet(f"color: {mau}; font-weight: 600;")
         self.nhan_ket_qua.setText(thong_diep)
 
-    def vao_man_hinh(self, ca_hoc_id: int, camera_id: int = 0):
+    def vao_man_hinh(
+        self,
+        ca_hoc_id: int | str,
+        camera_id: int | None = 0,
+        offline: bool = False,
+        offline_store: LocalAttendanceStore | None = None,
+    ):
         self.ca_hoc_id = ca_hoc_id
         self.camera_id = camera_id
+        self.offline = bool(offline)
+        self.offline_store = offline_store if self.offline else None
+        self._offline_core = None
         self.loai_dot = self.combo_dot.currentData()
         self.cac_khuon_mat_hien_tai = []
         self._dat_thong_bao("trung_tinh", "")
         self.ma_sv.clear()
-        self.ma_sv.setVisible(camera_id is None)
-        self.nut_gui_ma.setVisible(camera_id is None)
-        self.nhan_camera.setVisible(camera_id is not None)
-        if camera_id is None:
+        self.banner_offline.setVisible(self.offline)
+        self.nut_mo_dot.setVisible(not self.offline)
+        self.nut_xac_nhan.setVisible(not self.offline)
+        self.nut_xem_hang_cho.setText("Xem bản ghi cục bộ" if self.offline else "Xem hàng chờ")
+        self.nut_ket_thuc.setText("Quay lại màn chọn ca" if self.offline else "Kết thúc ca")
+
+        effective_cam = camera_id
+        if self.offline and effective_cam is not None:
+            has_students = bool(self.offline_store and self.offline_store.cache_summary()["students"] > 0)
+            if not has_students:
+                effective_cam = None
+                self._dat_thong_bao(
+                    "anh_loi",
+                    "Chưa có mẫu khuôn mặt trong SQLite (chỉ có danh sách ca). Đã chuyển sang Nhập mã sinh viên ngoại tuyến.",
+                )
+
+        self.ma_sv.setVisible(effective_cam is None)
+        self.nut_gui_ma.setVisible(effective_cam is None)
+        self.nhan_camera.setVisible(effective_cam is not None)
+        if effective_cam is None:
             self.worker = None
             self.ma_sv.setFocus()
             return
-        self.worker = CameraWorker(
-            ca_hoc_id,
-            lambda session_id, frame: api_client.goi_diem_danh(session_id, frame, self.loai_dot),
-            camera_id=self.camera_id,
-        )
+        if self.offline:
+            core = LocalAttendanceCore(self.offline_store)
+            self._offline_core = core
+            callback = lambda session_id, frame: core.process_frame_base64(
+                session_id, frame, loai_dot=self.loai_dot
+            )
+        else:
+            callback = lambda session_id, frame: api_client.goi_diem_danh(
+                session_id, frame, self.loai_dot
+            )
+        self.worker = CameraWorker(ca_hoc_id, callback, camera_id=effective_cam)
         self.worker.khung_hinh_moi.connect(self.cap_nhat_khung_hinh)
         self.worker.ket_qua_diem_danh.connect(self.cap_nhat_ket_qua)
         self.worker.loi.connect(self._xu_ly_loi_worker)
@@ -494,6 +811,25 @@ class ManHinhDiemDanhLive(QWidget):
         if not ma_sv:
             self._dat_thong_bao("anh_loi", "Vui lòng nhập mã sinh viên.")
             return
+        if self.offline:
+            if self.offline_store is None:
+                self._dat_thong_bao("loi_he_thong", "Chưa khởi tạo bộ nhớ đệm SQLite.")
+                return
+            ca_id, loai = self.ca_hoc_id, self.loai_dot
+
+            def ghi_xong(result):
+                nhan = "Đã ghi cục bộ trước đó" if result["da_co_trong_hang_cho"] else "Đã ghi cục bộ (chờ đồng bộ)"
+                self._dat_thong_bao("thanh_cong", f"[Offline] {nhan}: {result['ho_ten']}")
+                self.ma_sv.clear()
+                self.ma_sv.setFocus()
+
+            self._chay_hanh_dong_dot(
+                "Đang lưu mã điểm danh vào SQLite…",
+                lambda: self.offline_store.record_attendance_by_code(ca_id, ma_sv, loai_dot=loai),
+                ghi_xong,
+                "Không lưu được bản ghi ngoại tuyến",
+            )
+            return
         self._dat_thong_bao("trung_tinh", "Đang gửi mã điểm danh…")
         # Giữ nguyên ca và lượt trong lúc chờ phản hồi.
         self.setEnabled(False)
@@ -554,6 +890,29 @@ class ManHinhDiemDanhLive(QWidget):
 
     def xem_hang_cho(self):
         ca_id, loai = self.ca_hoc_id, self.loai_dot
+        if self.offline:
+            if self.offline_store is None:
+                return
+
+            def hien_cuc_bo(danh_sach):
+                self._dat_thong_bao("trung_tinh", "")
+                noi_dung = "\n".join(
+                    f"{sv['ma_sv']} - {sv['ho_ten']} [{sv['sync_status']}]"
+                    for sv in danh_sach
+                )
+                QMessageBox.information(
+                    self,
+                    "Bản ghi cục bộ (SQLite)",
+                    noi_dung or "Chưa có bản ghi nào trong lượt này trên SQLite.",
+                )
+
+            self._chay_hanh_dong_dot(
+                "Đang đọc bản ghi cục bộ…",
+                lambda: self.offline_store.get_attendance(ca_id, loai_dot=loai),
+                hien_cuc_bo,
+                "Không đọc được SQLite cục bộ",
+            )
+            return
 
         def hien_hang_cho(danh_sach):
             self._dat_thong_bao("trung_tinh", "")
@@ -591,6 +950,9 @@ class ManHinhDiemDanhLive(QWidget):
             self.worker.dung_lai()
             self.worker.wait()
             self.worker = None
+        if self.offline:
+            self.chuyen_man_hinh("bat_dau_ca_offline", self.ca_hoc_id)
+            return
         self.chuyen_man_hinh("tong_ket", self.ca_hoc_id)
 
 
@@ -692,9 +1054,10 @@ class ManHinhTongKet(QWidget):
 
 
 class ManHinhVaiTro(QWidget):
-    def __init__(self, vao_lop):
+    def __init__(self, vao_lop, vao_offline=None):
         super().__init__()
         self.vao_lop = vao_lop
+        self.vao_offline = vao_offline
         self._login_worker = None
         self.setObjectName("vaiTro")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
@@ -784,14 +1147,23 @@ class ManHinhVaiTro(QWidget):
         self.back = QPushButton("←  Chọn lại vai trò")
         self.back.setObjectName("back")
         layout.addWidget(self.back, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.nut_offline = QPushButton("Chế độ ngoại tuyến (Offline SQLite)")
+        self.nut_offline.setObjectName("back")
+        self.nut_offline.setCursor(Qt.CursorShape.PointingHandCursor)
+        layout.addWidget(self.nut_offline, alignment=Qt.AlignmentFlag.AlignCenter)
         layout.addStretch()
         self.teacher.clicked.connect(self.mo_giang_vien)
         self.student.clicked.connect(lambda: self.hien(2))
         self.back.clicked.connect(lambda: self.hien(0))
+        self.nut_offline.clicked.connect(self.mo_offline)
         self.submit.clicked.connect(self.dang_nhap)
         self.password.returnPressed.connect(self.dang_nhap)
         self.email.returnPressed.connect(self.password.setFocus)
         self.hien(0)
+
+    def mo_offline(self):
+        if callable(self.vao_offline):
+            self.vao_offline()
 
     def co_tac_vu_dang_chay(self) -> bool:
         return self._login_worker is not None
@@ -803,6 +1175,7 @@ class ManHinhVaiTro(QWidget):
         self.title.setText(("Bạn là ai?", "Đăng nhập giảng viên", "Điểm danh dành cho sinh viên")[index])
         self.pages.setCurrentIndex(index)
         self.back.setVisible(index != 0)
+        self.nut_offline.setVisible(index == 0 and callable(self.vao_offline))
         (self.teacher, self.email, self.back)[index].setFocus()
 
     def mo_giang_vien(self):
@@ -873,10 +1246,12 @@ class CuaSoChinh(QMainWindow):
 
         self.stack = QStackedWidget()
         self.setCentralWidget(self.stack)
+        self._offline_store = None
 
-        self.vai_tro = ManHinhVaiTro(self.vao_lop)
+        self.vai_tro = ManHinhVaiTro(self.vao_lop, vao_offline=self.vao_che_do_offline)
         self.stack.addWidget(self.vai_tro)
         self.man_bat_dau = ManHinhBatDauCa(self.chuyen_man_hinh, debug=self.debug)
+        self.man_bat_dau.offline_store_getter = self.lay_offline_store
         self.man_diem_danh = ManHinhDiemDanhLive(self.chuyen_man_hinh)
         self.man_tong_ket = ManHinhTongKet(self.chuyen_man_hinh)
 
@@ -925,13 +1300,56 @@ class CuaSoChinh(QMainWindow):
         self.stack.setCurrentWidget(self.vai_tro)
         self.vai_tro.hien(0)
 
+    def lay_offline_store(self) -> LocalAttendanceStore:
+        if self._offline_store is not None:
+            return self._offline_store
+        key = os.getenv("LOCAL_FERNET_KEY")
+        if not key and USE_MOCK:
+            from cryptography.fernet import Fernet
+            key = Fernet.generate_key()
+        self._offline_store = LocalAttendanceStore(
+            database_path=default_database_path(mock=USE_MOCK),
+            encryption_key=key,
+        )
+        return self._offline_store
+
+    def vao_che_do_offline(self):
+        try:
+            store = self.lay_offline_store()
+        except Exception as exc:
+            QMessageBox.warning(self, "Chế độ ngoại tuyến", str(exc))
+            return
+        if not self.man_bat_dau.nap_tu_cache_offline(store):
+            QMessageBox.information(
+                self,
+                "Chưa có cache ngoại tuyến",
+                "Chưa có ca học nào được lưu trong SQLite trên máy này.\n"
+                "Hãy đăng nhập giảng viên khi đang có mạng rồi bấm 'Tải cache lớp' trước.",
+            )
+            return
+        self.vai_tro.hien(0)
+        self.stack.setCurrentWidget(self.man_bat_dau)
+
     def chuyen_man_hinh(self, ten_man_hinh: str, ca_hoc_id, camera_id: int = 0):
         if ten_man_hinh == "diem_danh_live":
-            self.man_diem_danh.vao_man_hinh(ca_hoc_id, camera_id)
+            self.man_diem_danh.vao_man_hinh(ca_hoc_id, camera_id, offline=False)
+            self.stack.setCurrentWidget(self.man_diem_danh)
+        elif ten_man_hinh == "diem_danh_live_offline":
+            try:
+                store = self.lay_offline_store()
+            except Exception as exc:
+                QMessageBox.warning(self, "Chế độ ngoại tuyến", str(exc))
+                return
+            self.man_diem_danh.vao_man_hinh(
+                ca_hoc_id, camera_id, offline=True, offline_store=store
+            )
             self.stack.setCurrentWidget(self.man_diem_danh)
         elif ten_man_hinh == "tong_ket":
             self.man_tong_ket.vao_man_hinh(ca_hoc_id)
             self.stack.setCurrentWidget(self.man_tong_ket)
+        elif ten_man_hinh == "bat_dau_ca_offline":
+            self.man_bat_dau.cap_nhat_trang_thai_offline()
+            self.stack.setCurrentWidget(self.man_bat_dau)
         elif ten_man_hinh == "bat_dau_ca":
             self.man_bat_dau.tai_lai_toan_bo()
             self.stack.setCurrentWidget(self.man_bat_dau)

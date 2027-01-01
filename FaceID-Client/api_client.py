@@ -133,4 +133,48 @@ def lay_ket_qua_diem_danh(ca_hoc_id: int) -> dict:
     r = _api("GET", f"{BASE_URL}/api/v1/diem-danh/{ca_hoc_id}", timeout=5)
     r.raise_for_status()
     return r.json()
+
+
+def tai_cache_offline(lop_id: int, ten_lop: str = "") -> dict:
+    """Tải danh sách ca (và mẫu khuôn mặt nếu Backend hỗ trợ endpoint /offline-cache)."""
+    sessions = [
+        {
+            "ca_hoc_id": str(ca["id"]),
+            "lop_id": str(lop_id),
+            "ten_lop": ten_lop or ca.get("ten_lop", ""),
+            "ngay": str(ca["ngay"]),
+            "gio_bat_dau": str(ca["gio_bat_dau"]),
+            "gio_ket_thuc": str(ca["gio_ket_thuc"]) if ca.get("gio_ket_thuc") else None,
+        }
+        for ca in lay_danh_sach_ca(lop_id)
+    ]
+    students: list[dict] = []
+    has_vectors = False
+    note = (
+        f"Đã lưu {len(sessions)} ca học cho chế độ Nhập mã SV ngoại tuyến. "
+        "Backend hiện chưa mở endpoint tải mẫu khuôn mặt (/offline-cache)."
+    )
+    try:
+        resp = _api("GET", f"{BASE_URL}/api/v1/lop-hoc/{lop_id}/offline-cache", timeout=8)
+        if resp.status_code == 200:
+            payload = resp.json()
+            students = list(payload.get("students") or [])
+            if payload.get("sessions"):
+                sessions = [
+                    {
+                        "ca_hoc_id": str(ca["id"]),
+                        "lop_id": str(lop_id),
+                        "ten_lop": ten_lop or ca.get("ten_lop", ""),
+                        "ngay": str(ca["ngay"]),
+                        "gio_bat_dau": str(ca["gio_bat_dau"]),
+                        "gio_ket_thuc": str(ca["gio_ket_thuc"]) if ca.get("gio_ket_thuc") else None,
+                    }
+                    for ca in payload["sessions"]
+                ]
+            has_vectors = bool(students)
+            note = f"Đã tải {len(sessions)} ca học và {len(students)} mẫu khuôn mặt mã hóa vào SQLite."
+    except Exception:
+        # Không chặn luồng tải ca học khi endpoint khuôn mặt offline chưa bật trên server.
+        pass
+    return {"sessions": sessions, "students": students, "has_vectors": has_vectors, "note": note}
  

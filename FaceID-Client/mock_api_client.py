@@ -403,3 +403,38 @@ def lay_ket_qua_diem_danh(ca_hoc_id: int) -> dict:
             "so_luong": len(danh_sach),
             "danh_sach": danh_sach,
         }
+
+
+def tai_cache_offline(lop_id: int, ten_lop: str = "") -> dict:
+    """Trả dữ liệu cache giả lập (ca học + vector 512-D đơn vị) cho demo chế độ ngoại tuyến."""
+    lop_name = ten_lop or next((l["ten_lop"] for l in _LOP_HOC if l["id"] == lop_id), f"Lớp {lop_id}")
+    sessions = [
+        {
+            "ca_hoc_id": str(ca["id"]),
+            "lop_id": str(lop_id),
+            "ten_lop": lop_name,
+            "ngay": ca["ngay"],
+            "gio_bat_dau": ca["gio_bat_dau"],
+            "gio_ket_thuc": ca.get("gio_ket_thuc"),
+        }
+        for ca in _CA_HOC_THEO_LOP.get(lop_id, [])
+    ]
+    students = []
+    for idx, sv in enumerate(_SINH_VIEN_THEO_LOP.get(lop_id, [])):
+        vec = np.zeros(512, dtype=np.float32)
+        vec[idx % 512] = 1.0
+        students.append(
+            {
+                "sinh_vien_id": str(sv["id"]),
+                "ma_sv": sv["ma_sv"],
+                "ho_ten": sv["ho_ten"],
+                "embedding": vec.tolist(),
+                "vector_version": "insightface_buffalo_l_v1",
+            }
+        )
+    return {
+        "sessions": sessions,
+        "students": students,
+        "has_vectors": bool(students),
+        "note": f"Đã tải cache demo: {len(sessions)} ca học và {len(students)} mẫu SV mã hóa vào SQLite.",
+    }
