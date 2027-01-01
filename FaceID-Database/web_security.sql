@@ -24,6 +24,64 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION faceid_security.reconcile(uuid) FROM PUBLIC, anon, authenticated;
 
+CREATE INDEX IF NOT EXISTS phien_actor_refs ON public.phiengiangvien(ended_by) WHERE ended_by<>id;
+CREATE INDEX IF NOT EXISTS phien_closed_at ON public.phiengiangvien(ended_at) WHERE ended_at IS NOT NULL;
+
+CREATE OR REPLACE FUNCTION faceid_security.retention_days() RETURNS integer
+LANGUAGE sql IMMUTABLE SET search_path='' AS $$ SELECT 90 $$;
+REVOKE ALL ON FUNCTION faceid_security.retention_days() FROM PUBLIC, anon, authenticated;
+
+-- Only retain aggregate results. No credentials, user identifiers or raw errors.
+CREATE TABLE IF NOT EXISTS faceid_security.maintenance (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    attempted_at timestamptz NOT NULL,
+    success_at timestamptz,
+    failure_code text,
+    report jsonb
+);
+REVOKE ALL ON faceid_security.maintenance FROM PUBLIC, anon, authenticated;
+
+CREATE OR REPLACE FUNCTION faceid_security.maintain() RETURNS text
+-- No caller-controlled parameters. The scheduler can execute only this fixed task.
+LANGUAGE plpgsql SECURITY DEFINER SET search_path='' SET row_security=off AS $$
+DECLARE
+    started timestamptz := clock_timestamp();
+    closed_count integer;
+    snapshot jsonb;
+BEGIN
+    IF NOT pg_try_advisory_xact_lock(1112, 901) THEN RETURN 'busy'; END IF;
+    BEGIN
+        closed_count := faceid_security.reconcile(NULL::uuid);
+        WITH expired AS (
+            SELECT EXISTS (SELECT FROM auth.sessions a WHERE a.id=p.auth_session) AS auth_live,
+                   EXISTS (SELECT FROM public.phiengiangvien r
+                           WHERE r.ended_by=p.id AND r.ended_by<>r.id) AS referenced
+            FROM public.phiengiangvien p
+            WHERE p.ended_at<=started-make_interval(days=>faceid_security.retention_days())
+        )
+        SELECT jsonb_build_object(
+            'closed',closed_count,
+            'pending',(SELECT count(*) FROM public.phiengiangvien p WHERE p.ended_at IS NULL
+                AND NOT EXISTS (SELECT FROM auth.sessions a WHERE a.id=p.auth_session AND a.user_id=p.user_id)),
+            'due',count(*),
+            'auth_live',count(*) FILTER (WHERE auth_live),
+            'referenced',count(*) FILTER (WHERE referenced),
+            'held',count(*) FILTER (WHERE auth_live OR referenced)
+        ) INTO snapshot FROM expired;
+        INSERT INTO faceid_security.maintenance(attempted_at,success_at,report)
+        VALUES(started,clock_timestamp(),snapshot)
+        ON CONFLICT(singleton) DO UPDATE SET attempted_at=excluded.attempted_at,
+            success_at=excluded.success_at,report=excluded.report,failure_code=NULL;
+    EXCEPTION WHEN OTHERS THEN
+        INSERT INTO faceid_security.maintenance(attempted_at,failure_code) VALUES(started,SQLSTATE)
+        ON CONFLICT(singleton) DO UPDATE SET attempted_at=excluded.attempted_at,
+            failure_code=excluded.failure_code;
+        RETURN 'failed';
+    END;
+    RETURN 'ok';
+END $$;
+REVOKE ALL ON FUNCTION faceid_security.maintain() FROM PUBLIC, anon, authenticated;
+
 -- AFTER INSERT skips desktop heartbeats which use ON CONFLICT DO NOTHING.
 CREATE OR REPLACE FUNCTION faceid_security.mark_concurrent() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
@@ -72,7 +130,7 @@ DECLARE
     affected uuid;
     concurrent boolean;
     summary jsonb;
-    retention_days CONSTANT integer := 90;
+    retention_days CONSTANT integer := faceid_security.retention_days();
 BEGIN
     IF owner_id IS NULL OR sid IS NULL OR current_setting('faceid.checked_session',true)
         IS DISTINCT FROM sid::text THEN
@@ -147,6 +205,10 @@ BEGIN
         'idle',count(*) FILTER (WHERE ended_at IS NULL AND last_seen<=now()-interval '24 hours'),
         'retention_days',retention_days,
         'due',CASE WHEN admin THEN count(*) FILTER (WHERE due) END,
+        'maintenance',CASE WHEN admin THEN (SELECT jsonb_build_object(
+            'attempted',attempted_at,'success',success_at,'error',failure_code,
+            'stale',success_at IS NULL OR success_at<=now()-interval '15 minutes',
+            'report',report) FROM faceid_security.maintenance) END,
         'alerts',count(*) FILTER (WHERE concurrent_login AND started_at>=now()-interval '24 hours'),
         'revoked',count(*) FILTER (WHERE ended_at IS NOT NULL AND ended_by<>id AND ended_at>=now()-interval '24 hours'),
         'total',(SELECT count(*) FROM items),
@@ -155,6 +217,10 @@ BEGIN
             'action',action,'at',at_time,'current',id=mine,'alert',concurrent_login,
             'recent',last_seen>=now()-interval '2 minutes',
             'idle',last_seen<=now()-interval '24 hours',
+            'hold',CASE WHEN admin AND kind='due' THEN jsonb_build_object(
+                'auth',EXISTS(SELECT FROM auth.sessions a WHERE a.id=subset.auth_session),
+                'reference',EXISTS(SELECT FROM public.phiengiangvien r
+                    WHERE r.ended_by=subset.id AND r.ended_by<>r.id)) END,
             'actor',CASE WHEN action='revoke' THEN CASE WHEN actor_uid=owner_id THEN 'Bạn'
                 WHEN admin THEN actor_name ELSE 'Quản trị viên' END END
         ) ORDER BY at_time DESC,id,action) FROM subset),'[]'::jsonb)

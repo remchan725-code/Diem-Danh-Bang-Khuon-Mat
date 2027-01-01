@@ -4,6 +4,9 @@
 .security p,.security small{color:#53657a;line-height:1.6}
 .security small{display:block;overflow-wrap:anywhere}
 .security .secWarn{color:#984500}
+#secMaintenance{border-left:4px solid #09685f;background:white;border-radius:6px;padding:14px 16px}
+#secMaintenance.attention{border-color:#b35c00;background:#fff8ed}
+#secMaintenance p{margin:5px 0 0}
 #secSearch{display:flex;flex-wrap:wrap;gap:10px;padding:16px}
 #secSearch input{flex:1 1 250px;min-width:0}
 #secSearch select{width:auto}

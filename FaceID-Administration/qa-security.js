@@ -149,7 +149,43 @@ export async function testSecurity({page,sql,login,password,browser,restUrl,secu
  const personal=await (await rpc('sessions')).json()
  assert.equal(personal.due,null)
  assert.equal(personal.idle,0)
+ assert.equal(personal.maintenance,null)
+ assert.match(await page.innerText('#secMaintenance'),/Chưa ghi nhận/)
+ assert.equal(sql(`SELECT bool_or(has_function_privilege(r,'faceid_security.maintain()','EXECUTE')
+   OR has_table_privilege(r,'faceid_security.maintenance','SELECT'))
+   FROM unnest(ARRAY['authenticated','anon']) r`),'f')
+ // One due session is both an active Auth record and a reference from another row.
+ sql(`UPDATE phiengiangvien SET ended_at=now()-interval '91 days' WHERE id='${studentId}';
+      INSERT INTO phiengiangvien(user_id,auth_session,platform,ended_by,ended_at)
+      SELECT user_id,gen_random_uuid(),'QA','${studentId}',now() FROM phiengiangvien WHERE id='${studentId}';`)
+ const count=()=>sql('SELECT count(*) FROM phiengiangvien')
+ const beforeMaintenance=count()
+ assert.equal(sql('SELECT faceid_security.maintain()'),'ok')
+ const report=()=>JSON.parse(sql('SELECT report FROM faceid_security.maintenance'))
+ assert.deepEqual(report(),{closed:0,pending:0,due:2,auth_live:1,referenced:1,held:1})
+ const refreshPanel=async pattern=>{
+  await page.click('#secRefresh')
+  await page.locator('#secMaintenance').filter({hasText:pattern}).waitFor()
+ }
+ await refreshPanel(/Trong 2 phiên đến hạn, 1 phiên cần giữ lại/)
+ assert.match(await page.innerText('#secResults'),/Còn phiên Auth · Có nhật ký tham chiếu/)
+ assert.match(await page.innerText('#secResults'),/Chưa thấy ràng buộc/)
+ // Simulate an unavailable dependency on the disposable database only.
+ assert.equal(sql(`BEGIN;
+   ALTER TABLE auth.sessions RENAME TO sessions_qa_unavailable;
+   SELECT faceid_security.maintain();
+   ALTER TABLE auth.sessions_qa_unavailable RENAME TO sessions;
+   COMMIT;`),'failed')
+ await refreshPanel(/Bảo trì thất bại/)
+ assert.equal(report().held,1)
+ assert.equal(sql('SELECT faceid_security.maintain()'),'ok')
+ sql("UPDATE faceid_security.maintenance SET success_at=now()-interval '16 minutes'")
+ await refreshPanel(/Đã quá 15 phút/)
+ assert.equal(count(),beforeMaintenance)
+ assert.equal((await (await rpc('sessions')).json()).maintenance,null)
  const resumed=await open('student')
+ assert.equal(await resumed.locator('#secMaintenance').count(),0)
+ assert.equal(await resumed.locator('#secKind option[value=due]').count(),0)
  const before=(await session(resumed)).access_token
  await resumed.clock.setFixedTime(new Date(Date.now()+70000))
  await resumed.context().setOffline(true)

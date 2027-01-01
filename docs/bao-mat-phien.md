@@ -1,4 +1,4 @@
-# Mục 11.9–11.11 – Bảo mật và vòng đời phiên
+# Mục 11.9–11.13 – Bảo mật và vòng đời phiên
 
 ## Kiểm thử cục bộ
 
@@ -41,5 +41,27 @@ Chạy lại migration_teacher_sessions.sql rồi web_security.sql trước khi 
 - Khi không còn cặp mã phiên và người dùng trong auth.sessions, hệ thống ghi auth_end tại thời điểm phát hiện. Đây không phải thời điểm đăng xuất chính xác. Cột ended_by dùng chính mã dòng để tương thích ràng buộc cũ, vì vậy luôn ưu tiên system_reason khi đọc nhật ký. Đã đóng thì không ghi đè lý do.
 - Sau 24 giờ không có tín hiệu, phiên còn trong Auth được cảnh báo và có thể kết nối lại nếu quyền vẫn hợp lệ. Bộ lọc này dựa vào lần hoạt động cuối của ứng dụng, không khẳng định thiết bị bị mất hay tài khoản bị chiếm.
 - Từ 90 ngày sau thời điểm đóng, mỗi phiên được tính một lần trong mục Nhật ký đến hạn của quản trị viên. Mốc này do máy chủ tính. Không tự xóa. Trước khi dọn cần kiểm tra phiên Auth còn khả năng làm mới và liên kết ended_by của các dòng khác. Giữ dấu thu hồi khi còn cần chặn truy cập.
+
+## Mục 11.12 – Đối soát tự động
+
+Lịch chạy độc lập với trình duyệt và ứng dụng điểm danh. Cơ sở dữ liệu và pg_cron cần hoạt động. Chỉ thử trong Docker tạm ở phiên này. Cài web_security.sql không tự bật lịch.
+
+1. Trên môi trường thử riêng, áp dụng migration_teacher_sessions.sql và web_security.sql như trên. Kiểm tra pg_cron đã được bật trong đúng cơ sở dữ liệu.
+2. Từ Mục 11.13, chủ sở hữu tin cậy của hàm maintain() cần đọc đầy đủ auth.sessions, kiểm tra và cập nhật sổ phiên, ghi báo cáo. Hàm dùng SECURITY DEFINER, đường tìm kiếm rỗng và không nhận tham số. Dùng FaceID-Database/security_maintenance_role.sql một lần để tạo vai trò chạy lịch riêng. Vai trò này chỉ cần quyền dùng schema cron và faceid_security, gọi hàm maintain() và đăng ký lịch. Không cấp quyền đọc hoặc sửa trực tiếp dữ liệu phiên. Không dùng tài khoản web làm chủ lịch.
+3. Chạy `SELECT faceid_security.maintain();` và kiểm tra kết quả. `ok` là hoàn tất, `busy` là lượt khác đang chạy, `failed` là lỗi đã được ghi nhận. Khi thành công mới áp dụng FaceID-Database/security_schedule.sql với cùng vai trò để chạy mỗi 5 phút. Dùng cùng chủ sở hữu khi áp dụng lại.
+4. Mở Bảo mật bằng tài khoản quản trị và bấm Làm mới. Báo cáo hiển thị lần thành công gần nhất. Nếu có lỗi, kiểm tra mã SQLSTATE và quyền của chủ lịch. Nếu chưa có báo cáo hoặc quá 15 phút chưa thành công, kiểm tra cron.job và cron.job_run_details. Trạng thái thành công của câu lệnh cron chưa đủ để khẳng định hàm trả về ok. Nếu mất cả quyền ghi báo cáo, chỉ có thể phát hiện qua lịch sử cron hoặc báo cáo quá hạn.
+5. Dừng lịch bằng `SELECT cron.unschedule('faceid-security-maintenance');` với chủ lịch. Thao tác này giữ dữ liệu và cơ chế kiểm tra khi mở ứng dụng.
+
+Mỗi lượt chỉ lưu kết quả tổng hợp gần nhất và mã lỗi của lần thử gần nhất. Dòng bị khóa được xét lại sau. Số liệu báo cáo chụp tại lúc chạy có thể khác danh sách hiện tại. Nhóm còn phiên Auth và nhóm có nhật ký khác tham chiếu có thể giao nhau, tổng cần giữ chỉ tính một lần. Không có thao tác xóa. Nhãn “Chưa thấy ràng buộc” chỉ phản ánh hai kiểm tra này.
+
+Trong FaceID-Administration, chạy `npm run test:maintenance` để cài pg_cron trong PostgreSQL 16 Docker dùng một lần. Cần mạng để tải gói. Bài thử dùng bảng Auth giả trống, kiểm tra lịch 5 phút rồi đổi thành 2 giây trong Docker và hủy sau kiểm thử. Chạy `npm run test:security` để kiểm tra báo cáo qua GoTrue, PostgREST, FastAPI và Edge với tài khoản giả.
+
+## Mục 11.13 – Kiểm thử độ tin cậy
+
+Trong FaceID-Administration, chạy `npm run test:reliability`. Docker tạo một PostgreSQL tạm, cài pg_cron và dùng tiến trình nền của PostgreSQL. Không dùng mật khẩu Cloud, ảnh cá nhân hay dữ liệu sản xuất. Tài khoản faceid_maintenance không có mật khẩu, không được bỏ qua RLS. Chỉ áp dụng tệp tạo vai trò trên môi trường mới có quyền tạo vai trò. Nếu tên này đã tồn tại, kiểm tra quyền và chủ lịch hiện có trước khi thay đổi. Không tạo thêm lịch cùng tên dưới chủ khác.
+
+Trong Docker, dùng `SET ROLE faceid_maintenance` trước khi nạp security_schedule.sql và `RESET ROLE` sau đó. Kiểm tra cron.job.username, lịch chạy và kết quả trong faceid_security.maintenance bằng tài khoản quản trị cơ sở dữ liệu. Đối với môi trường khác, xác minh cách pg_cron kết nối và quyền kế thừa từ PUBLIC trước khi cấp quyền. Không mặc định rằng cấu hình Docker dùng được trên Cloud.
+
+Bài thử tạm dừng lịch, tạo phiên cần đối soát rồi bật lại trong lúc vai trò thiếu quyền gọi hàm. Sau khi xác nhận pg_cron báo lỗi, bài thử cấp lại quyền và kiểm tra phiên được xử lý tự động. Hai kết nối độc lập kiểm tra khóa giao dịch toàn tác vụ và khóa từng dòng. Xem [kết quả hai lượt thử với 200.000 phiên](benchmarks/bao-tri-phien.md).
 
 Tham khảo [phiên Supabase Auth](https://supabase.com/docs/guides/auth/sessions) và [phạm vi kiểm tra Data API](https://supabase.com/docs/guides/api/securing-your-api).

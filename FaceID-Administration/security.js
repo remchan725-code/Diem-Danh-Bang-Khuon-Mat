@@ -70,12 +70,27 @@ export async function watchSession(notice){
 const roles={dev_admin:'Quản trị viên',giang_vien:'Giảng viên',sinh_vien:'Sinh viên'}
 const events={login:'Mở phiên',logout:'Đăng xuất',revoke:'Thu hồi',auth_end:'Phiên Auth đã kết thúc'}
 const date=new Intl.DateTimeFormat('vi-VN',{dateStyle:'short',timeStyle:'medium',timeZone:'Asia/Ho_Chi_Minh'})
+function maintenanceMessage(state){
+ if(!state)return 'Chưa ghi nhận lượt bảo trì nào. Kiểm tra lịch chạy trên máy chủ.'
+ const time=value=>date.format(new Date(value))
+ const lines=[]
+ if(state.error)lines.push(`Bảo trì thất bại lúc ${time(state.attempted)} (mã ${state.error}).`)
+ if(!state.success)return lines.join(' ')+' Chưa có báo cáo thành công.'
+ if(state.stale)lines.push('Đã quá 15 phút chưa có lượt thành công.')
+ const r=state.report
+ lines.push(`Lần thành công gần nhất lúc ${time(state.success)} (giờ Việt Nam). Đã đóng ${r.closed} phiên không còn trong Auth.`)
+ if(r.pending)lines.push(`Còn ${r.pending} phiên chờ đối soát lại.`)
+ lines.push(`Trong ${r.due} phiên đến hạn, ${r.held} phiên cần giữ lại. Có ${r.auth_live} phiên còn trong Auth và ${r.referenced} phiên được nhật ký khác tham chiếu. Hai nhóm có thể trùng nhau.`)
+ return lines.join(' ')
+}
+
 export function security({esc,notice,dialog,admin}){
  const root=document.querySelector('article')
  root.className='security'
  root.innerHTML=`<section><h1>${admin?'Bảo mật hệ thống':'Bảo mật tài khoản'}</h1><button id="secRefresh">Làm mới</button></section>
  <div class="secStats"></div>
  <p id="secPolicy"></p>
+ ${admin?'<aside id="secMaintenance" hidden><b>Bảo trì tự động</b><p></p></aside>':''}
  <p>Cảnh báo khi mở phiên trong lúc một phiên khác của cùng tài khoản vừa hoạt động trong 2 phút qua. Hai phiên có thể cùng trên một máy.</p>
  <div class="panel">
  <form id="secSearch"><select id="secKind" aria-label="Loại hoạt động">
@@ -90,22 +105,32 @@ export function security({esc,notice,dialog,admin}){
  const $=s=>root.querySelector(s)
  let page=0,seq=0,term=''
  function row(r){
+  const reasons=[r.hold?.auth&&'Còn phiên Auth',r.hold?.reference&&'Có nhật ký tham chiếu'].filter(Boolean)
+  const hold=r.hold?'<small class="secWarn">'+(reasons.join(' · ')||'Chưa thấy ràng buộc')+'</small>':''
   const status=r.action==='sessions'?(r.idle?'<strong class="secWarn">Mất tín hiệu từ 24 giờ</strong>':r.recent?'Vừa hoạt động':'Chưa có tín hiệu mới'):events[r.action]
   return `<tr><td><b>${esc(r.name)}</b><small>${esc(r.email)}${roles[r.role]?' · '+roles[r.role]:''}</small></td>
   <td>${esc(r.platform)}<small>${esc(r.id.slice(0,8))}${r.current?' · Phiên này':''}</small></td>
-  <td>${status}${r.actor?' · '+esc(r.actor):''}${r.alert&&['login','sessions'].includes(r.action)?'<small class="secWarn">Có phiên đồng thời khi mở</small>':''}</td>
+  <td>${status}${r.actor?' · '+esc(r.actor):''}${hold}${r.alert&&['login','sessions'].includes(r.action)?'<small class="secWarn">Có phiên đồng thời khi mở</small>':''}</td>
   <td>${date.format(new Date(r.at))}</td>
   <td>${!r.current&&r.action==='sessions'?' <button data-revoke="'+esc(r.id)+'">Thu hồi</button>':''}</td></tr>`
  }
  async function load(){
   const id=++seq,kind=$('#secKind').value
   $('#secResults').replaceChildren()
+  if(admin)$('#secMaintenance').hidden=true
   $('#secCount').textContent='Đang tải…'
   $('#secPrev').disabled=$('#secNext').disabled=true
   try{
    const data=await request('list',{kind,term,page_no:page})
    if(id!==seq||!root.isConnected)return
    if(!data.rows.length&&page){page=0;return load()}
+   if(admin){
+    const panel=$('#secMaintenance')
+    panel.querySelector('p').textContent=maintenanceMessage(data.maintenance)
+    panel.classList.toggle('attention',!data.maintenance||!!data.maintenance.error||
+     data.maintenance.stale||!!data.maintenance.report?.pending)
+    panel.hidden=false
+   }
    $('.secStats').innerHTML=`<div>Hoạt động · 2 phút<b>${data.recent}</b></div><div>Mất tín hiệu ≥ 24 giờ<b>${data.idle}</b></div><div>Mở đồng thời · 24 giờ<b>${data.alerts}</b></div><div>Thu hồi · 24 giờ<b>${data.revoked}</b></div>`
    $('#secPolicy').textContent='Phiên mất tín hiệu vẫn có thể kết nối lại nếu còn quyền.'+
     (admin?` Có ${data.due} phiên đã đóng từ ${data.retention_days} ngày trở lên. Chọn “Nhật ký đến hạn” để xem. Hệ thống chưa tự xóa dữ liệu.`:'')
