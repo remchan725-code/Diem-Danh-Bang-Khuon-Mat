@@ -1,6 +1,6 @@
 # KNOWN_ISSUES — Lỗi Biên, Nợ Kỹ Thuật & Mục Chưa Kiểm Chứng
 
-> **Cập nhật lần cuối:** 2027-01-01 (03:38, đồng bộ tới commit `ca39461`)
+> **Cập nhật lần cuối:** 2027-01-01 (12:18, hoàn tất Mục 14 cục bộ, chờ Docker QA)
 >
 > **Quy tắc file này:** Theo dõi các lỗi đã biết, rủi ro bảo mật và phần chưa test thật. **Xóa ngay** mục nào đã xử lý + xác minh xong; **không tự ý sửa ngoài phạm vi task** trừ khi chủ dự án yêu cầu. Giữ **≤ 120 dòng**.
 
@@ -23,7 +23,7 @@
 
 4. **[Pha 2 — Kiểm chứng camera thật, tải GPU dài hạn & màn hình nhật ký xác thực]**
    - Đã đạt kiểm thử 1:N đồng thời và thử tải `900s` (`67.528` req AI giả lập) + `60s` AI thật trên Docker, nhưng **chưa thử webcam vật lý** cho bản sửa `capture.js` (Mục 10), **chưa chạy e2e 1:N với camera & tài khoản GV QA thật**, và **chưa đo tải kết hợp GPU 15 phút (8–16 máy) + độ trễ mạng thực** (chưa rõ nguyên nhân gốc lỗi 503 sau `78s` khi tắt `FACE_SCAN_POOL_SIZE`).
-   - Chưa có giao diện xem `NhatKyXacThuc` trên Web Admin (Mục 14 cũ); cần chốt lâu dài hợp đồng field `embedding` vs `vector` (hiện cô lập ở `ai_core_client.py`).
+   - Mục 14 (xem `NhatKyXacThuc` qua `auth_logs.sql` + `auth_logs.js`) đã hoàn tất cục bộ và đạt Edge smoke `1366/375px`; cần chạy nghiệm thu SQL/Auth trên Docker (`tests/admin_functions.psql`, `npm run test:auth`, `qa_biometrics.ps1`) và áp `auth_logs.sql` lên đích trước khi phát hành. Cần chốt lâu dài hợp đồng field `embedding` vs `vector` (hiện cô lập ở `ai_core_client.py`).
 5. **[Đo tải Web Production]** Đo tải 10.000 dòng Mục 8–9 đã đạt trên Docker cục bộ với 1 người dùng tuần tự; chưa đo đa người dùng đồng thời hoặc độ trễ thực trên Supabase Cloud.
 6. **[Web Admin & SQL — Chi tiết biên nhỏ]**
    - Ô tìm kiếm ở Sổ điểm danh (`main.js`) và Lớp học (`classroom.js`) chưa bỏ dấu tiếng Việt (lệch với `students.js`/`teachers.js`); `students.js` còn vài thuộc tính `aria-pressed` thừa.

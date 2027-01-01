@@ -163,6 +163,14 @@ Chọn **Xem**, chọn loại bổ sung, nhập tối đa 2.000 ký tự và lư
 
 Áp dụng `FaceID-Database/audit_scope.sql` trong giao dịch sau `admin_audit.sql` và các migration quản trị trước khi cập nhật web. Migration tổng đã bao gồm hai tệp. Giữ schema faceid_private ngoài API. Quyền đọc bảng gốc vẫn chỉ dành cho quản trị viên trên web.
 
+### Nhật ký xác thực AI (Mục 14)
+
+Trong tab **Nhật ký**, chuyển sang mục **Xác thực AI** để tra cứu bản ghi chỉ đọc từ `NhatKyXacThuc` (lọc theo lớp, ca học, kết quả, lý do từ chối, khoảng ngày theo giờ Việt Nam, từ khóa mã SV/tên/thiết bị/request ID, phân trang 20 dòng và xuất CSV).
+
+- Quản trị viên xem toàn hệ thống; giảng viên chỉ xem các ca thuộc lớp đang phụ trách; sinh viên bị chặn.
+- Không đọc hay hiển thị dữ liệu vector sinh trắc học hoặc ảnh thô. Khoảng cách cosine và điểm sống PAD chỉ hỗ trợ đối soát kỹ thuật, không dùng đơn lẻ để kết luận gian lận.
+- Áp dụng `FaceID-Database/auth_logs.sql` trong một giao dịch sau `audit_scope.sql` trước khi phát hành giao diện (đã nạp vào `migration_admin_from_8.psql` và kiểm tra trong `check_web_contract.sql`).
+
 ## Mục 8 – Thống kê điểm danh
 
 Chọn **Thống kê**, chọn lớp và khoảng ngày học (gồm cả hai đầu). Quản trị viên xem toàn hệ thống, giảng viên xem lớp được phân công. Cả hai có thể tìm theo tên hoặc mã sinh viên và nhóm theo lớp hoặc sinh viên. Sinh viên chỉ xem và xuất lịch sử cá nhân theo lớp.

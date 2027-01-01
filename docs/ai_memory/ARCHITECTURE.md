@@ -1,6 +1,6 @@
 # ARCHITECTURE — Bản Đồ Kỹ Thuật Hệ Thống (Cho AI Agent)
 
-> **Cập nhật lần cuối:** 2027-01-01 (03:38, đồng bộ tới commit `ca39461`)
+> **Cập nhật lần cuối:** 2027-01-01 (12:18, bổ sung Mục 14 `auth_logs.sql` & `auth_logs.js`)
 >
 > **Quy tắc file này:** Mô tả chính xác kiến trúc, schema, API và lệnh chạy **hiện đang tồn tại trong code**. Luôn cập nhật in-place khi thêm/đổi bảng, endpoint hoặc file lõi; giữ **≤ 220 dòng**.
 
@@ -53,7 +53,7 @@
 - **Views an toàn (`security_invoker = true`):** `v_sinh_vien_an_toan`, `v_yeu_cau_khuon_mat_an_toan`.
 - **Module SQL & RPC:**
   - *Đã chạy Cloud (Mục 1–10):* `admin_functions`, `student_admin`, `teacher_admin`, `class_admin`, `session_admin`, `teacher_permissions`, `account_admin`, `admin_audit`, `audit_scope`, `face_submit` (`face_submission_profile`, `face_submission_create` bản 7 tham số), `rpc_duyet_yeu_cau_khuon_mat`.
-  - *Chờ Mục 10.2 mới chạy Cloud:* `biometric_privacy.sql` (`face_submission_create` bản 6 tham số không còn `p_vector`, `face_review_data`, `face_revoke_self`, ghi `XEM_ANH_DOI_CHIEU`/`DOI_CHIEU_MAU`/`THU_HOI_MAU`), `biometric_schedule.sql` (cron 5 phút), `link_auth_email.sql` (`rpc_lien_ket_email`). Kiểm tra tương thích chỉ đọc bằng `check_web_contract.sql`.
+  - *Chờ Mục 10.2 mới chạy Cloud:* `biometric_privacy.sql` (`face_submission_create` bản 6 tham số không còn `p_vector`, `face_review_data`, `face_revoke_self`, ghi `XEM_ANH_DOI_CHIEU`/`DOI_CHIEU_MAU`/`THU_HOI_MAU`), `biometric_schedule.sql` (cron 5 phút), `link_auth_email.sql` (`rpc_lien_ket_email`), `auth_logs.sql` (`rpc_nhat_ky_xac_thuc` chỉ đọc phân phạm vi lớp). Kiểm tra tương thích chỉ đọc bằng `check_web_contract.sql`.
 
 ---
 
@@ -75,16 +75,16 @@
 - **Quản trị & tài liệu:** `PROTOCOL.md`, `nhật ký dự án.txt`, `docs/{phan_quyen_giang_vien,testing_instruction,face_benchmark,liveness,bao-mat-sinh-trac-hoc,hieu-nang-ai}.md`, `docs/kien-truc.html`, `docs/ai_memory/*`.
 - **Backend & AI:** `FaceID-Backend/{main,teacher_auth,liveness,biometrics,db,crypto_utils,ai_core_client}.py`, `FaceID-Backend/ai_service/{insightface_run,passive,runtime_providers}.py`.
 - **Client:** `FaceID-Client/{main_window,api_client,camera_worker,local_attendance_core,mock_api_client}.py`.
-- **Database:** `FaceID-Database/{schema_postgres,migration_2026_11_25_phase1_sync,admin_functions,student_admin,teacher_admin,class_admin,session_admin,teacher_permissions,account_admin,admin_audit,audit_scope,face_submit,biometric_privacy,biometric_schedule,link_auth_email,check_web_contract,migration_attendance_by_code,inspect_supabase_schema}.sql`, `migration_admin_from_8.psql`, `docker-compose.yml`.
-- **Web Admin:** `FaceID-Administration/{index.html,main,data,dashboard,classroom,sessions,students,teachers,accounts,audit,reports,faces,capture}.js`, `style.css`, `face_engine.py`, `biometric_keys.py`, `api/v1/yeu-cau-khuon-mat.py`, `smoke.js`, `qa-{auth,faces,load,preview}.js`, `README.md`, `package.json`.
-- **Tools & Tests:** `tools/{capture_faces,face_trials,face_benchmark,liveness_lab,pad_calibration,benchmark_ai_core,backup_window,recovery_drill,migrate_biometrics,fernet_probe}.py`; 16 file `tests/test_*.py` (90 tests), `qa_biometrics.ps1`, `qa_attendance_load.py`, `face_stack.py`, `qa_certificate.py`, `admin_{migration,functions}.psql`.
+- **Database:** `FaceID-Database/{schema_postgres,migration_2026_11_25_phase1_sync,admin_functions,student_admin,teacher_admin,class_admin,session_admin,teacher_permissions,account_admin,admin_audit,audit_scope,auth_logs,face_submit,biometric_privacy,biometric_schedule,link_auth_email,check_web_contract,migration_attendance_by_code,inspect_supabase_schema}.sql`, `migration_admin_from_8.psql`, `docker-compose.yml`.
+- **Web Admin:** `FaceID-Administration/{index.html,main,data,dashboard,classroom,sessions,students,teachers,accounts,audit,auth_logs,reports,faces,capture}.js`, `style.css`, `face_engine.py`, `biometric_keys.py`, `api/v1/yeu-cau-khuon-mat.py`, `smoke.js`, `qa-{auth,faces,load,preview}.js`, `README.md`, `package.json`.
+- **Tools & Tests:** `tools/{capture_faces,face_trials,face_benchmark,liveness_lab,pad_calibration,benchmark_ai_core,backup_window,recovery_drill,migrate_biometrics,fernet_probe}.py`; 17 file `tests/test_*.py` (93 tests), `qa_biometrics.ps1`, `qa_attendance_load.py`, `face_stack.py`, `qa_certificate.py`, `admin_{migration,functions}.psql`.
 
 ---
 
 ## 5. Lệnh Chạy & Kiểm Thử Chuẩn (Windows PowerShell 5.1)
 
 ```powershell
-# 1. Bộ kiểm thử Python chuẩn (90 tests: 86 local + 4 PG QA) & diff check
+# 1. Bộ kiểm thử Python chuẩn (93 tests: 89 local + 4 PG QA) & diff check
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 git diff --check
 

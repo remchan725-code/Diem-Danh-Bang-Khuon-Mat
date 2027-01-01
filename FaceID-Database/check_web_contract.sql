@@ -9,7 +9,8 @@ WITH required(scope, signature, argument_names) AS (VALUES
     ('10.1','face_submission_create(integer,text,integer,numeric,text,text)','p_student,p_note,p_count,p_score,p_preview,p_cipher'),
     ('10.1','face_review_data(integer)','p_request'),
     ('10.1','face_revoke_self()',''),
-    ('10.1','rpc_lien_ket_email(text,integer,text,uuid)','p_email,p_student_id,p_ho_ten,p_expected_id')
+    ('10.1','rpc_lien_ket_email(text,integer,text,uuid)','p_email,p_student_id,p_ho_ten,p_expected_id'),
+    ('10.1','rpc_nhat_ky_xac_thuc(integer,integer,text,text,date,date,text,integer,boolean)','p_class,p_session,p_result,p_reason,p_from,p_to,p_query,p_page,p_export')
 ), checks AS (
     SELECT version, signature,
         CASE WHEN p.oid IS NULL THEN 'missing'

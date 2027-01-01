@@ -131,8 +131,20 @@ dialog form,dialog label{min-width:0}
 .audit table{white-space:normal;overflow-wrap:anywhere;line-height:1.55}
 .audit td,.audit th{padding:14px}
 .audit td button{color:#076f64;background:#e4f6f3}
-dialog:has(#auditDetail){width:min(92%,620px)}
+dialog:has(#auditDetail),dialog:has(#authLogDetail){width:min(92%,620px)}
 #auditDetail pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;background:#f4f6f9;padding:14px;border-radius:8px}
+.audit>section{flex-wrap:wrap}
+.subtabs{display:inline-flex;gap:4px;padding:4px;background:#e6edf3;border-radius:10px}
+.subtabs button{border:0;background:transparent;color:#526578;padding:8px 14px;border-radius:7px}
+.subtabs button[aria-pressed=true]{background:white;color:#076f64;box-shadow:0 1px 2px #132d431a}
+.authStats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:16px 0}
+.authStats .panel{padding:14px 16px;color:#526578}
+.authStats b{display:block;font-size:24px;margin-top:6px;color:#132d43}
+.authStats small{display:block;margin-top:4px;color:#922734;font-size:12px}
+#authLogFilters input[type=date]{flex:0 1 155px}
+#authLogFilters label{display:flex;align-items:center;gap:6px;color:#526578;font-weight:600}
+#authLogDetail code{font-family:Consolas,monospace;font-size:12px;background:#f4f6f9;padding:2px 6px;border-radius:5px}
+#authLogDetail .authNote{margin-top:14px;padding:10px 12px;background:#fffbeb;color:#835000;border-radius:8px;font-size:13px;line-height:1.5}
 @media(max-width:850px){
  .audit thead{display:none}
  .audit tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;padding:14px;border-top:1px solid #ebeff3}
@@ -141,6 +153,11 @@ dialog:has(#auditDetail){width:min(92%,620px)}
  .audit td:last-child{grid-column:2;grid-row:1/3}
  .audit td:nth-child(4):before{content:'Đối tượng · '}
  .audit td:nth-child(5):before{content:'Lý do · '}
+ #authLogTable td:nth-child(2):before{content:'Ca học · '}
+ #authLogTable td:nth-child(3):before{content:'Sinh viên · '}
+ #authLogTable td:nth-child(4):before{content:none}
+ #authLogTable td:nth-child(5):before{content:none}
+ .authStats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
  .audit footer b{width:100%}
 }
 @media(max-width:600px){

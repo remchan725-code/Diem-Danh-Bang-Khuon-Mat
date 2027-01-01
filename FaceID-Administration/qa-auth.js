@@ -564,6 +564,22 @@ try{
  await auditRows.nth(19).waitFor()
  assert.equal(await page.locator('#auditFilters select').first().inputValue(),'')
  assert.equal(sql('select count(*) from nhatkyquantri'),auditCount)
+ // Seed two AI verification log rows (class 1 accepted, class 2 PAD-blocked) and test Mục 14 viewer.
+ assert.equal(asUser(admin,"select has_table_privilege('nhatkyxacthuc','INSERT,UPDATE,DELETE,TRUNCATE')"),'f')
+ sql(`insert into nhatkyxacthuc(ca_hoc_id,sinh_vien_id,ket_qua,ly_do_tu_choi,diem_khuon_mat,diem_song,model_version,device_id,request_id)
+  values (1,1,'chap_nhan',NULL,0.2210,0.9610,'insightface_buffalo_l_v1','qa-cam-1','20000000-0000-4000-8000-000000000001'),
+         (2,NULL,'tu_choi','khong_dat_pad',NULL,0.0420,'insightface_buffalo_l_v1','qa-cam-2','20000000-0000-4000-8000-000000000002')`)
+ await page.click('#auditTabAuth')
+ await page.locator('#authLogTable tbody tr').nth(1).waitFor()
+ assert.equal(await page.textContent('#authStatTotal'),'2')
+ assert.equal(await page.textContent('#authStatPad'),'PAD chặn: 1')
+ await page.selectOption('#authLogReason','khong_dat_pad')
+ await page.locator('#authLogCounter').filter({hasText:'1 bản ghi'}).waitFor()
+ await page.click('#authLogTable tbody button')
+ await page.waitForSelector('#authLogDetail')
+ assert.match(await page.textContent('#authLogDetail'),/0\.0420/)
+ await page.click('#authLogDetail button')
+ await page.click('#auditTabAdmin')
  asUser(admin,`DO $$ BEGIN
    PERFORM rpc_quan_ly_tai_khoan('LIEN_KET_SV','${uid}',2,'second@example.com');
    RAISE EXCEPTION 'Teacher linked as student';
@@ -604,6 +620,7 @@ try{
   RAISE EXCEPTION 'Unexpected audit access';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END $$`)
  denyAudit(student,'rpc_bao_cao_nhat_ky()')
+ denyAudit(student,'rpc_nhat_ky_xac_thuc()')
  denyAudit(student,`rpc_bo_sung_nhat_ky(${source},'GIAI_TRINH','test')`)
  assert.equal(asUser(teacher,"select rpc_bao_cao_nhat_ky('LIEN_KET_SV')->>'total'"),'0')
  const forbidden=sql("select min(id) from nhatkyquantri where hanh_dong='LIEN_KET_SV'")
@@ -639,6 +656,12 @@ try{
  csv.setEncoding('utf8')
  for await(const part of csv)output+=part
  assert.ok(output.includes("'=QA correction")&&!output.includes('LIEN_KET_SV'))
+ await page.click('#auditTabAuth')
+ await page.locator('#authLogCounter').filter({hasText:'1 bản ghi'}).waitFor()
+ assert.equal(await page.textContent('#authStatTotal'),'1')
+ assert.equal(await page.textContent('#authStatPad'),'PAD chặn: 0')
+ assert.equal(asUser(teacher,"select rpc_nhat_ky_xac_thuc(p_class=>2)->>'total'"),'0')
+ await page.click('#auditTabAdmin')
  sql('update cauhinhquyengiangvien set cho_phep_chinh_sua_diem_danh=false')
  denyAudit(teacher,`rpc_bo_sung_nhat_ky(${source},'DINH_CHINH','disabled')`)
  await report()
@@ -654,6 +677,7 @@ try{
  assert.equal(await page.textContent('.dashRing b'),'—')
  assert.doesNotMatch(await page.innerText('.overview'),/QA1|PEER|SV1/)
  assert.equal(asUser(teacher,"select rpc_bao_cao_nhat_ky(p_export=>true)->>'total'"),'0')
+ assert.equal(asUser(teacher,"select rpc_nhat_ky_xac_thuc()->>'total'"),'0')
  assert.equal(asUser(teacher,"select rpc_bao_cao_nhat_ky(p_mine=>true)->>'total'"),'3')
  await page.click('#logout')
  assert.equal(asUser(student,'SELECT ma_sv FROM v_sinh_vien_an_toan'),'SV1')

@@ -1,4 +1,4 @@
-﻿import {chromium} from '@playwright/test'
+import {chromium} from '@playwright/test'
 import {createServer} from 'vite'
 import assert from 'node:assert/strict'
 const server=await createServer({envDir:false,define:{'import.meta.env.VITE_SUPABASE_URL':'""','import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY':'""'},server:{host:'127.0.0.1'}})
@@ -82,6 +82,27 @@ try{
  await page.selectOption('#reportClass','3')
  assert.equal(await page.locator('.reportStats b').last().textContent(),'—')
  assert.ok(await page.locator('[data-export=xlsx]').isDisabled())
+ await page.click('#audit')
+ await page.click('#auditTabAuth')
+ await page.waitForSelector('#authLogTable tbody tr')
+ assert.equal(await page.locator('#authLogTable tbody tr').count(),5)
+ assert.equal(await page.textContent('#authStatTotal'),'5')
+ assert.equal(await page.textContent('#authStatPad'),'PAD chặn: 1')
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+ await page.selectOption('#authLogResult','tu_choi')
+ await page.locator('#authLogCounter').filter({hasText:'3 bản ghi'}).waitFor()
+ assert.equal(await page.locator('#authLogTable tbody tr').count(),3)
+ await page.selectOption('#authLogReason','khong_dat_pad')
+ await page.locator('#authLogCounter').filter({hasText:'1 bản ghi'}).waitFor()
+ await page.click('#authLogTable tbody button')
+ await page.waitForSelector('#authLogDetail')
+ assert.match(await page.textContent('#authLogDetail'),/0\.0312/)
+ assert.match(await page.textContent('#authLogDetail'),/Không đạt chống giả mạo/)
+ await page.click('#authLogDetail button')
+ await page.waitForSelector('dialog',{state:'hidden'})
+ await page.click('#authLogClear')
+ await page.locator('#authLogCounter').filter({hasText:'5 bản ghi'}).waitFor()
+ assert.equal(await page.locator('#authLogTable tbody tr').count(),5)
  console.log(width,'OK')
  }
 }finally{await browser?.close();await server.close()}

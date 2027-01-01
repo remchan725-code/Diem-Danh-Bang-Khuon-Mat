@@ -15,6 +15,8 @@ DO $$
 BEGIN
     ASSERT NOT has_function_privilege('anon','public.rpc_doi_ca_hoc(integer,date,time,time,text)','execute');
     ASSERT NOT has_function_privilege('anon','public.rpc_dieu_chinh_diem_danh(integer,text,text)','execute');
+    ASSERT NOT has_function_privilege('anon','public.rpc_nhat_ky_xac_thuc(integer,integer,text,text,date,date,text,integer,boolean)','execute');
+    ASSERT NOT has_function_privilege('authenticated','public.nhatkyxacthuc','INSERT,UPDATE,DELETE,TRUNCATE');
     ASSERT NOT has_function_privilege('anon','public.sync_auth_user_email()','execute');
     ASSERT NOT has_function_privilege('authenticated','public.prevent_role_escalation()','execute');
     ASSERT NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='auth.users'::regclass AND NOT tgisinternal);
@@ -50,6 +52,37 @@ BEGIN
 END $$;
 RESET ROLE;
 ROLLBACK TO schedule_tests;
+-- Exercise scoped NhatKyXacThuc reporting in an isolated subtransaction.
+SAVEPOINT auth_log_tests;
+INSERT INTO public.nhatkyxacthuc(ca_hoc_id,sinh_vien_id,ket_qua,ly_do_tu_choi,diem_khuon_mat,diem_song,model_version,device_id,request_id)
+VALUES
+    (1,1,'chap_nhan',NULL,0.2150,0.9720,'insightface_buffalo_l_v1','qa-dev-1','10000000-0000-4000-8000-000000000001'),
+    (2,NULL,'tu_choi','khong_dat_pad',NULL,0.0410,'insightface_buffalo_l_v1','qa-dev-2','10000000-0000-4000-8000-000000000002');
+SET LOCAL ROLE authenticated;
+DO $$
+DECLARE
+    res jsonb;
+BEGIN
+    PERFORM set_config('request.jwt.claim.sub',lpad('3',32,'0'),true);
+    res := public.rpc_nhat_ky_xac_thuc();
+    ASSERT (res->>'total')::int = 2;
+    ASSERT (res->'summary'->>'chap_nhan')::int = 1;
+    ASSERT (res->'summary'->>'pad_blocked')::int = 1;
+    PERFORM pg_temp.expect_error($q$SELECT public.rpc_nhat_ky_xac_thuc(p_from=>CURRENT_DATE+1,p_to=>CURRENT_DATE)$q$,'22023');
+    PERFORM pg_temp.expect_error($q$SELECT public.rpc_nhat_ky_xac_thuc(p_result=>'bad')$q$,'22023');
+
+    PERFORM set_config('request.jwt.claim.sub',lpad('1',32,'0'),true);
+    res := public.rpc_nhat_ky_xac_thuc();
+    ASSERT (res->>'total')::int = 1;
+    ASSERT (res->'rows'->0->>'ma_sv') IS NOT NULL;
+    res := public.rpc_nhat_ky_xac_thuc(p_class=>2);
+    ASSERT (res->>'total')::int = 0;
+
+    PERFORM set_config('request.jwt.claim.sub',lpad('4',32,'0'),true);
+    PERFORM pg_temp.expect_error($q$SELECT public.rpc_nhat_ky_xac_thuc()$q$,'42501');
+END $$;
+RESET ROLE;
+ROLLBACK TO auth_log_tests;
 UPDATE auth.users SET email = 'qa' || right(id::text,1) || '@example.invalid',
     email_confirmed_at = CASE WHEN right(id::text,1)='1' THEN now() END;
 INSERT INTO public.lichsudiemdanh(id,ca_hoc_id,sinh_vien_id,trang_thai,dau_gio,cuoi_gio,is_synced)
