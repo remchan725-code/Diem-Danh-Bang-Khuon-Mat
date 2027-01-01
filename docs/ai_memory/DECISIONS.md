@@ -1,6 +1,6 @@
 # DECISIONS — Các Quyết Định Kiến Trúc Cốt Lõi (ADR)
 
-> **Cập nhật lần cuối:** 2026-12-30 (20:55)
+> **Cập nhật lần cuối:** 2027-01-01 (03:38)
 >
 > **Quy tắc file này:** Lưu *tại sao* nhóm chọn một thiết kế để AI Agent mới không tự ý "cải tiến ngược" phá vỡ thỏa thuận của nhóm hoặc góp ý GVHD. Chỉ giữ ADR còn hiệu lực (hoặc đánh dấu `Superseded`), giữ **≤ 180 dòng**.
 
@@ -31,9 +31,9 @@
 - **Quyết định:** `FaceID-Client` chỉ làm nhiệm vụ điểm danh. Đăng ký khuôn mặt (hỗ trợ **1–5 ảnh**, gồm cả 1 ảnh thẻ 3×4 rõ nét) chuyển sang Web Admin. Sinh viên tự nộp mẫu phải đi qua hàng chờ `YeuCauDangKyKhuonMat` (`cho_duyet`) để `dev_admin`/`giang_vien` phụ trách duyệt qua `rpc_duyet_yeu_cau_khuon_mat` (xóa ảnh xem trước tạm ngay khi xử lý).
 - **Lý do:** Tránh quá tải máy quét tại lớp và chống gian lận danh tính ngay từ đầu vào.
 
-## ADR-06: Kiến Trúc Triển Khai Lai (Vercel + Supabase + Same-origin Serverless Đăng Ký Mặt)
-- **Ngày:** 2026-11-18 *(Cập nhật 2026-12-29/30: Production chuyển sang `https://diem-danh-bang-khuon-mat.vercel.app/` tự đồng bộ Git; đăng ký khuôn mặt Mục 10 dùng Python serverless cùng tên miền `/api/v1/yeu-cau-khuon-mat.py` thay vì phụ thuộc Cloudflare Quick Tunnel)*
-- **Quyết định:** Web chung 3 vai trò triển khai trên Vercel, CSDL + Auth trên Supabase Cloud (`vvholtqyeyvvgcjyfsqq`). Điểm danh thời gian thực tại lớp vẫn dùng `FaceID-Client` + `FaceID-Backend` + AI Core cục bộ (GPU/CPU); còn luồng sinh viên tự nộp mẫu khuôn mặt trên Web chạy trực tiếp qua Vercel Python serverless (`face_engine.py` ONNX CPU) + `face_submit.sql` (vẫn hỗ trợ cấu hình `VITE_FACE_API_URL` cho dev local).
+## ADR-06: Kiến Trúc Triển Khai Lai (Vercel Thủ Công + Supabase + Serverless Đăng Ký Mặt)
+- **Ngày:** 2026-11-18 *(Cập nhật 2026-12-31 `3c82b06`: bật `Ignored Build Step` trên Vercel chặn auto-deploy từ `main`; phát hành Production thủ công sau khi kiểm tra `check_web_contract.sql`)*
+- **Quyết định:** Web chung 3 vai trò triển khai trên Vercel (`https://diem-danh-bang-khuon-mat.vercel.app/`), CSDL + Auth trên Supabase Cloud (`vvholtqyeyvvgcjyfsqq`). Điểm danh thời gian thực tại lớp dùng `FaceID-Client` + `FaceID-Backend` + AI Core cục bộ (GPU/CPU); sinh viên tự nộp mẫu khuôn mặt trên Web qua Vercel Python serverless (`face_engine.py` ONNX CPU) + `face_submit.sql`. Mọi phát hành Production phải đối chiếu tương thích RPC bằng `check_web_contract.sql` trước khi redeploy thủ công.
 
 ## ADR-07: Ranh Giới Hợp Đồng AI Core & Chiến Lược Offline Tương Lai
 - **Ngày:** 2026-09-15 & 2026-11-01/12
@@ -69,3 +69,13 @@
 - **Ngày:** 2026-12-30 (commits `315ecdf` → `74b893a`)
 - **Quyết định:** Chạy trích xuất vector `buffalo_l` ONNX CPU ngay trên Vercel Python function (`FaceID-Administration/api/v1/yeu-cau-khuon-mat.py`, kiểm tra SHA-256 trọng số trong RAM, retry ảnh cận mặt ở tỉ lệ chuẩn hóa). Không dùng khóa `service_role`; hàm dùng JWT phiên của sinh viên kèm header bí mật máy chủ `x-face-submit` đối chiếu SHA-256 tại `face_private.gateway` trong `face_submission_create()`.
 - **Lý do:** Loại bỏ lỗi DNS/gián đoạn của Cloudflare Quick Tunnel cho đăng ký khuôn mặt web mà vẫn giữ nguyên tắc không lộ khóa bí mật hay quyền vượt RLS ra trình duyệt.
+
+## ADR-14: Tối Ưu AI Core (SCRFD + ArcFace), Pool Kết Nối Tùy Chọn & Tách `device_id` (Mục 11)
+- **Ngày:** 2027-01-01 (commit `ca39461`, `docs/hieu-nang-ai.md`)
+- **Quyết định:** Chỉ nạp `allowed_modules=["detection", "recognition"]` trong `FaceAnalysis(buffalo_l)` (bỏ 3 mô hình phụ không dùng); mỗi tiến trình `FaceID-Client` tự phát UUID `device_id` để tách trạng thái thử thách quay đầu khi nhiều máy cùng đăng nhập 1 giảng viên; chặn khớp mập mờ đồng hạng (`khong_ro_danh_tinh`); cung cấp pool PostgreSQL tùy chọn `FACE_SCAN_POOL_SIZE` (mặc định `0`).
+- **Lý do:** Giảm >31% độ trễ suy luận không đổi kết quả số học, chống ghép động tác giữa nhiều máy quét và ổn định dưới tải đồng thời 8–16 thiết bị.
+
+## ADR-15: Chuyển Đổi Bảo Mật Sinh Trắc Học Mục 10.1 Có Cổng Chặn Mục 10.2
+- **Ngày:** 2026-12-30/31 (`a48698b`, `3c82b06`, `docs/bao-mat-sinh-trac-hoc.md`)
+- **Quyết định:** Hướng đích của Mục 10.1 là bỏ lưu `vector_tho` trong DB (chỉ giữ bản mã Fernet và so khớp cosine trong RAM tại Backend), mã hóa ảnh đối chiếu AES-256-GCM hạn 14 ngày kèm cron dọn mỗi 5 phút và cho sinh viên tự thu hồi (`THU_HOI_MAU`). **Cấm phát hành lẻ** Web, API hoặc SQL của Mục 10.1; chỉ chuyển đổi đồng bộ sau khi hoàn tất Mục 10.2 (sao lưu thật qua `tools/backup_window.py`, khôi phục cô lập và xác minh `FERNET_KEY` gốc).
+- **Lý do:** Tránh mất khả năng giải mã dữ liệu sinh trắc học thật hoặc gây lỗi lệch giao thức giữa Vercel và Supabase Cloud.

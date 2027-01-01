@@ -683,3 +683,15 @@ Tệp đo không ghi giờ bấm nút, người tham gia, khoảng cách, màn h
 - Lần đầu gặp 503 kiểm tra phân công sau 78 giây, chưa xác định nguyên nhân gốc. Thêm nhóm kết nối PostgreSQL tùy chọn FACE_SCAN_POOL_SIZE, mặc định 0. Thử lại với 16 kết nối, 100 sinh viên giả, AI giả lập, 8 rồi 16 máy trong 900,2 giây. Tổng 67.528 yêu cầu, không lỗi HTTP, 80 sinh viên vào hàng chờ, 53.942 lượt quét lại, 13.506 lượt dưới ngưỡng. Khớp nhật ký và lịch sử sau chốt.
 - Chạy thêm AI thực kết hợp TestClient và Docker khoảng 60 giây mỗi thiết bị. Với 8 máy, CPU 5,45 yêu cầu/giây, P95 1.465,2 ms. GPU 23,69 yêu cầu/giây, P95 333,4 ms. Không suy ra độ chính xác sinh trắc học hay tải mạng thực. Unittest 86 đạt, 4 cần DB đã chạy trong Docker.
 - Đọc docs/hieu-nang-ai.md để tái lập bằng tools/benchmark_ai_core.py và tests/qa_biometrics.ps1. Tiếp theo thử tải kết hợp GPU 15 phút với 8 và 16 máy, đo thêm mạng. Mục 10.2 vẫn tạm dừng sao lưu thật.
+
+
+=== 01/01/2027 03:38 | Đồng bộ bộ nhớ AI (docs/ai_memory) tới mốc 01/01 (commit ca39461) | Nam | DONE ===
+- Mục tiêu và phạm vi đã duyệt: Cập nhật toàn bộ kho tri thức dùng chung cho AI (`docs/ai_memory/{CURRENT_STATE,ARCHITECTURE,DECISIONS,KNOWN_ISSUES}.md`) theo đúng hiện trạng sau 2 commit `3c82b06` và `ca39461` (Production ghim `260cef2` + `Ignored Build Step`, `check_web_contract.sql`, Mục 10.2 `backup_window.py`, điểm danh 1:N đa thiết bị `device_id`/`khong_ro_danh_tinh`, và Mục 11 tối ưu SCRFD+ArcFace + `FACE_SCAN_POOL_SIZE` + đo tải `900s`).
+- File thay đổi và quyết định kỹ thuật:
+  1. `docs/ai_memory/CURRENT_STATE.md`: Đồng bộ trạng thái 5 phân hệ (Cloud đạt Mục 10 với 3 tài khoản & 2 mẫu thật, Vercel ghim `260cef2`, `ca39461` tối ưu AI Core & đo tải 67.528 yêu cầu, bộ unittest Python `86/90` local + `4/4` PG QA trong Docker).
+  2. `docs/ai_memory/ARCHITECTURE.md`: Bổ sung `biometrics.py`, `FACE_SCAN_POOL_SIZE`, `allowed_modules=["detection", "recognition"]`, `device_id`, `check_web_contract.sql`, nhóm SQL chờ Mục 10.1 (`biometric_privacy`, `biometric_schedule`, `link_auth_email`), công cụ `backup_window`/`benchmark_ai_core`/`recovery_drill`/`migrate_biometrics`/`fernet_probe`, `qa_biometrics.ps1` và lệnh kiểm thử mới.
+  3. `docs/ai_memory/DECISIONS.md`: Cập nhật ADR-06 (`Ignored Build Step` + kiểm tra `check_web_contract.sql`), bổ sung ADR-14 (tối ưu SCRFD+ArcFace, pool tùy chọn, tách `device_id`) và ADR-15 (cổng chặn Mục 10.2 trước khi chuyển đổi đồng bộ Mục 10.1).
+  4. `docs/ai_memory/KNOWN_ISSUES.md`: Cập nhật tình trạng tạm dừng Mục 10.2, phần kiểm chứng camera thật/tải GPU 15 phút và danh sách mục còn mở.
+- Lệnh đã chạy, môi trường, kết quả và phần chưa kiểm tra:
+  - `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"` trên `ca39461`: **86 đạt, 0 lỗi, 4 bỏ qua** (4 bài PG QA local) trong `19.059s`. Không sửa mã nguồn vận hành, không ghi Supabase Cloud.
+- Rủi ro còn lại & bước tiếp theo: Chờ quyết định chủ dự án cho bước tiếp theo — triển khai tab xem `NhatKyXacThuc` (Mục 14), nhánh offline SQLite, đo `benchmark_ai_core.py --device cuda` trên RTX 2060 SUPER hoặc tiếp tục thu/điều tra PAD trên `Web Camera`.
