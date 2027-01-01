@@ -57,10 +57,15 @@ def health(request: Request, review: int | None = None):
 
 def rest(method, path, headers, payload=None):
     try:
-        return requests.request(method, DB + "/rest/v1/" + path, headers=headers, json=payload,
-                                timeout=(5, 12), allow_redirects=False)
+        response = requests.request(method, DB + "/rest/v1/" + path, headers=headers, json=payload,
+                                    timeout=(5, 12), allow_redirects=False)
     except requests.RequestException:
         raise HTTPException(503, "Không kết nối được cơ sở dữ liệu") from None
+    if response.status_code == 401 or (response.status_code == 403 and "FACEID_SESSION_ENDED" in response.text):
+        raise HTTPException(401, "Phiên đăng nhập đã kết thúc")
+    if response.status_code >= 500:
+        raise HTTPException(503, "Chưa thể xác minh quyền truy cập")
+    return response
 
 
 def infer(images):

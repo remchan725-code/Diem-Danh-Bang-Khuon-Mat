@@ -129,8 +129,24 @@ export async function testFaces({page,sql,login,authUrl,photo:realPhoto,gatewayK
   denyPreview('teacher',1,gatewayKey)
  }
  deny('admin',2,'ab')
+ const localProbe=gatewayKey&&process.argv.includes('--synthetic')
+ async function sessionProbe(){
+  const {api,token}=await page.evaluate(()=>({api:window.qaApi,token:JSON.parse(sessionStorage.getItem(Object.keys(sessionStorage).find(k=>k.endsWith('-auth')))).access_token}))
+  assert.equal(new URL(api).hostname,'127.0.0.1')
+  return async review=>(await fetch(api+'/api/v1/yeu-cau-khuon-mat'+(review?'?review=2':''),{
+   headers:{Authorization:'Bearer '+token},method:review?'GET':'POST'})).status
+ }
+ const probe=localProbe&&await sessionProbe()
+ if(probe)assert.equal(await probe(false),409)
  await logout()
+ if(probe)assert.equal(await probe(false),401)
  await open('teacher')
+ if(localProbe){
+  const review=await sessionProbe()
+  await logout()
+  assert.equal(await review(true),401)
+  await open('teacher')
+ }
  await page.click('[data-request="2"]')
  assert.equal(await page.locator('[data-request="1"]').count(),0)
  await page.waitForSelector('#facePreview img')

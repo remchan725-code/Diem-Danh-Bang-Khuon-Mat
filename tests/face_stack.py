@@ -59,8 +59,11 @@ def run():
         print("QA_API=" + start(module.app), flush=True)
         sys.stdin.readline()
         return
-    from ai_service.insightface_run import app as ai
-    os.environ["AI_CORE_BASE_URL"] = start(ai)
+    if os.getenv("QA_SECURITY") == "1":
+        os.environ["AI_CORE_BASE_URL"] = "http://127.0.0.1:1"
+    else:
+        from ai_service.insightface_run import app as ai
+        os.environ["AI_CORE_BASE_URL"] = start(ai)
     import main
     import teacher_auth
 

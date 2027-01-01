@@ -1,0 +1,16 @@
+.secStats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.secStats div{background:white;border:1px solid #dae3ee;border-radius:12px;padding:16px}
+.secStats b{display:block;font-size:26px;margin-top:6px;color:#09685f}
+.security p,.security small{color:#53657a;line-height:1.6}
+.security small{display:block;overflow-wrap:anywhere}
+.security .secWarn{color:#984500}
+#secSearch{display:flex;flex-wrap:wrap;gap:10px;padding:16px}
+#secSearch input{flex:1 1 250px;min-width:0}
+#secSearch select{width:auto}
+#secCount{margin-right:auto}
+@media(max-width:600px){
+ .secStats{grid-template-columns:repeat(2,1fr);gap:5px;font-size:12px}
+ .secStats div{padding:9px}
+ #secSearch select{width:100%}
+ #secSearch input{flex-basis:160px}
+}

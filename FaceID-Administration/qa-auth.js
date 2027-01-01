@@ -31,6 +31,8 @@ function endpoint(id,port){
  return 'http://'+docker('port',id,String(port))
 }
 const synthetic=process.argv.includes('--synthetic')
+const securityQA=process.argv.includes('--security')
+if(securityQA&&process.argv.some(arg=>['--ai','--preview','--serverless','--faces','--synthetic'].includes(arg)))throw Error('Isolated security test only')
 const realAI=process.argv.includes('--ai')||synthetic
 const gatewayKey=process.argv.includes('--serverless')?randomUUID():''
 const photo=synthetic?Buffer.from('synthetic'):realAI?readFileSync(process.env.FACEID_QA_IMAGE):null
@@ -40,7 +42,7 @@ let browser,server,stack,closeGateway
 docker('network','create',net)
 try{
  const pg=start('db','pgvector/pgvector:pg16',{POSTGRES_PASSWORD:password},
- ['-v',resolve('../FaceID-Database')+':/schema:ro',...(realAI?['-p','127.0.0.1::5432','--tmpfs','/var/lib/postgresql/data']:[])])
+ ['-v',resolve('../FaceID-Database')+':/schema:ro',...(realAI||securityQA?['-p','127.0.0.1::5432','--tmpfs','/var/lib/postgresql/data']:[])])
  await ready(()=>docker('exec',pg,'pg_isready','-h','127.0.0.1','-U','postgres').includes('accepting'))
  const sql=input=>execFileSync('docker',['exec','-i',pg,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','postgres'],{input,encoding:'utf8'}).trim()
  sql(`CREATE ROLE anon;
@@ -69,6 +71,8 @@ try{
  DROP TABLE YeuCauDangKyKhuonMat;
  ALTER TABLE SinhVien DROP COLUMN user_id;
  \i /schema/migration_admin_from_8.psql
+ \i /schema/migration_teacher_sessions.sql
+ \i /schema/web_security.sql
  INSERT INTO nguoidunghethong(user_id,email,ho_ten,vai_tro)
  SELECT id,email,email,CASE WHEN email='teacher@example.com' THEN 'giang_vien' ELSE 'dev_admin' END FROM auth.users WHERE email NOT IN ('second@example.com','student@example.com');
  INSERT INTO lophoc(ten_lop) VALUES ('QA1'),('QA2');
@@ -84,6 +88,7 @@ try{
  COMMIT;
  INSERT INTO face_private.gateway(digest) VALUES(sha256(convert_to('${gatewayKey||randomUUID()}','UTF8')));`)
  const rest=start('rest','postgrest/postgrest:v12.2.12',{
+ PGRST_DB_PRE_REQUEST:'faceid_security.guard',
  PGRST_DB_URI:'postgres://gateway:'+password+'@db:5432/postgres',PGRST_DB_SCHEMAS:'public',
  PGRST_DB_ANON_ROLE:'anon',PGRST_JWT_SECRET:secret},['-p','127.0.0.1::3000'])
  const restUrl=endpoint(rest,3000)
@@ -101,10 +106,11 @@ try{
  browser=await chromium.launch({channel:'msedge',args:preview?['--ignore-certificate-errors-spki-list='+certificate.pin]:[]})
  const context=await browser.newContext()
  const page=await context.newPage()
- if(realAI){
+ let securityApi
+ if(realAI||securityQA){
   const ports=[authUrl,endpoint(pg,5432),server.resolvedUrls.local[0]].map(url=>new URL(url).port)
   stack=spawn(python,['-u','../tests/face_stack.py',...ports],{
-   env:{...process.env,QA_SYNTHETIC:synthetic?'1':'',QA_FACE_SUBMIT:gatewayKey,DB_PASSWORD:password,PYTHONIOENCODING:'utf-8'},windowsHide:true,stdio:['pipe','pipe','inherit']
+   env:{...process.env,QA_SECURITY:securityQA?'1':'',QA_SYNTHETIC:synthetic?'1':'',QA_FACE_SUBMIT:gatewayKey,DB_PASSWORD:password,PYTHONIOENCODING:'utf-8'},windowsHide:true,stdio:['pipe','pipe','inherit']
   })
   const api=await new Promise((resolve,reject)=>{
    const timer=setTimeout(()=>reject(Error('AI startup timeout')),120000)
@@ -114,7 +120,8 @@ try{
     if(/^QA_API=http:\/\/127\.0\.0\.1:\d+$/.test(line)){clearTimeout(timer);resolve(line.slice(7))}
    })
   })
-  if(preview){
+  if(securityQA)securityApi=api+'/api/v1'
+  else if(preview){
    closeGateway=await qa.previewTest({page,api,authUrl,restUrl,tls:certificate.tls})
   }else await page.addInitScript(url=>{window.qaApi=url},api)
  }
@@ -151,7 +158,10 @@ try{
   return Buffer.concat(chunks)
  }
  if(!preview)await page.goto(server.resolvedUrls.local[0])
- if(process.argv.includes('--faces')){
+ if(process.argv.includes('--security')){
+  const {testSecurity}=await import('./qa-security.js')
+  await testSecurity({page,sql,login,password,browser,restUrl,securityApi})
+ }else if(process.argv.includes('--faces')){
   const {testFaces}=await import('./qa-faces.js')
   await testFaces({page,sql,login,authUrl,photo,gatewayKey})
  }else if(process.argv.includes('--load')){
@@ -434,8 +444,10 @@ try{
  assert.equal(sql('SELECT count(*) FROM cahoc'),'2')
  assert.equal(sql('SELECT count(*) FROM nhatkyquantri'),'20')
  // Race two independent requests. Neither client can rely on the preflight check.
+ // The earlier recovery session was signed out. Use the current administrator session.
+ const activeToken=await page.evaluate(()=>JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.endsWith('-auth')))).access_token)
  const book=(lop,start,room)=>fetch(restUrl+'/rpc/rpc_quan_ly_ca_hoc',{
-  method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+access_token},
+  method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+activeToken},
   body:JSON.stringify({p_action:'THEM_CA_HOC',p_lop_id:lop,p_ngay:day,
    p_gio_bat_dau:start,p_gio_ket_thuc:'15:00',p_phong_hoc:room})
  })
@@ -705,7 +717,7 @@ try{
  assert.equal(await page.locator('#audit').count(),0)
  assert.equal(await page.locator('header span').textContent(),'Sinh viên')
  assert.deepEqual(await page.locator('nav button').evaluateAll(items=>items.map(item=>item.id)),
-  ['dashboard','book','schedule','reports','faces'])
+  ['dashboard','book','schedule','reports','faces','security'])
  assert.equal(await page.locator('#myStats em').first().textContent(),'1')
  await report()
  assert.equal(await page.locator('#reportQuery').count(),0)

@@ -7,12 +7,22 @@ import httpx
 AI_CORE_BASE_URL = os.getenv("AI_CORE_BASE_URL", "http://127.0.0.1:8001").rstrip("/")
 
 
+class InferenceBusy(RuntimeError):
+    """The AI queue is full. Do not count this as a biometric rejection."""
+
+
+def _check_capacity(response):
+    if response.status_code == 503 and response.headers.get("Retry-After") == "1":
+        raise InferenceBusy("AI đang bận, vui lòng thử lại.")
+
+
 def register_face(image_bytes: bytes) -> dict:
     response = httpx.post(
         f"{AI_CORE_BASE_URL}/api/v1/register-face",
         files={"file": ("face.jpg", image_bytes, "image/jpeg")},
         timeout=30.0,
     )
+    _check_capacity(response)
     response.raise_for_status()
     data = response.json()
 
@@ -39,6 +49,7 @@ def process_frame(base64_image: str, *, check_passive=False) -> list:
         json={"image_base64": encoded_data, "check_passive": check_passive},
         timeout=15.0,
     )
+    _check_capacity(response)
     if response.status_code == 503:
         raise RuntimeError("AI Core chưa sẵn sàng. Kiểm tra cấu hình mô hình.")
     response.raise_for_status()

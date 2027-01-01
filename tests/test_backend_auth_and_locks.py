@@ -74,6 +74,9 @@ class _FakeConn:
 
 class BackendProfileAuthTests(unittest.TestCase):
     def setUp(self):
+        # Scripted role/profile cursors have no session tables. Covered by test:security.
+        self.enterContext(patch("teacher_auth._profile_session", return_value="qa"))
+        self.session_check = self.enterContext(patch("teacher_auth.SessionGuard.check_session"))
         self.enterContext(patch.dict(os.environ, FERNET_KEY=Fernet.generate_key().decode()))
         self.client = TestClient(main.app)
         self.addCleanup(self.client.close)
@@ -199,7 +202,7 @@ class BackendProfileAuthTests(unittest.TestCase):
 
     def test_mo_dot_diem_danh_blocks_reopening_finalized_session(self):
         main.app.dependency_overrides[teacher_auth.current_teacher] = lambda: teacher_auth.Teacher(
-            str(UUID(int=3)), (1,)
+            str(UUID(int=3)), (1,), session="qa"
         )
 
         def handler_finalized(norm, params):
@@ -220,7 +223,7 @@ class BackendProfileAuthTests(unittest.TestCase):
 
     def test_mo_dot_diem_danh_allows_opening_when_session_not_finalized(self):
         main.app.dependency_overrides[teacher_auth.current_teacher] = lambda: teacher_auth.Teacher(
-            str(UUID(int=3)), (1,)
+            str(UUID(int=3)), (1,), session="qa"
         )
 
         def handler_open(norm, params):
@@ -293,6 +296,25 @@ class BackendProfileAuthTests(unittest.TestCase):
         upd_audits = [p for sql, p in upd_cursor.executed if "insert into nhatkyquantri" in sql]
         self.assertEqual(len(upd_audits), 1)
         self.assertEqual(upd_audits[0][:2], (admin_uid, "CAP_NHAT_KHUON_MAT"))
+
+    def test_session_revoked_while_processing_photo(self):
+        conn = _FakeConn(_ScriptedCursor(lambda *_: None))
+        self.client.headers["Authorization"] = "Bearer student-token"
+        async def infer(_):
+            self.session_check.side_effect = teacher_auth.HTTPException(401, "ended")
+            return [0.5] * 512, b"qa", 0.96, b""
+        with (
+            patch("teacher_auth.requests.get", return_value=_auth_response(10)),
+            patch("teacher_auth.get_connection", return_value=_FakeConn(_ScriptedCursor(lambda *_: (10, "SV010")))),
+            patch("main.tao_template_tu_anh", side_effect=infer),
+            patch("main.get_connection", return_value=conn),
+        ):
+            response = self.client.post("/api/v1/yeu-cau-khuon-mat",
+                                        data={"sinh_vien_id": "10"}, files=self._dummy_file())
+        self.assertEqual(response.status_code, 401)
+        self.assertTrue(conn.rolled_back)
+        self.assertFalse(conn.committed)
+        self.assertFalse(conn.cursor().executed)
 
     def test_student_replacement_needs_reason(self):
         conn = _FakeConn(_ScriptedCursor(lambda *_: (10, "SV010", True)))

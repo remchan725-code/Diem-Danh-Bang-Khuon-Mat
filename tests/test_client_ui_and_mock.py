@@ -14,6 +14,9 @@ from PyQt6.QtTest import QTest
 
 import main_window as ui
 import mock_api_client
+import api_client
+import camera_worker
+import numpy as np
 
 
 def _wait_until(predicate, timeout=3.0):
@@ -94,6 +97,34 @@ class ClientAsyncUiTests(unittest.TestCase):
         self.assertIn("phân công lớp", self.window.vai_tro.error.text())
         self.assertTrue(self.window.vai_tro.submit.isEnabled())
 
+    def test_session_check_recovery_and_prolonged_outage(self):
+        item = dict(id="fake1234", platform="Windows", current=True, recent=True,
+                    seen="2027-01-01T12:00:00+00:00")
+        ok = dict(sessions=[item], events=[])
+        with patch.multiple(api_client, _access="qa", _refresh="r", _expires=float("inf")), \
+             patch.object(api_client, "devices", side_effect=[TimeoutError(), ok, TimeoutError()]), \
+             patch.object(ui, "monotonic") as clock:
+            clock.return_value = 100
+            self.window._start_monitor()
+            _wait_until(lambda: self.window._device_worker is None)
+            self.assertIsNotNone(api_client._access)
+            clock.return_value = 115
+            self.window._tick_session()
+            _wait_until(lambda: self.window._device_worker is None)
+            self.assertEqual(self.window.phien.devices.count(), 1)
+            self.assertFalse(self.window.phien.revoke.isEnabled())
+            clock.return_value = 160
+            self.window._tick_session()
+            _wait_until(lambda: self.window._device_worker is None)
+            self.assertTrue(self.window._monitor.isActive())
+            clock.return_value = 175
+            self.window._tick_session()
+            self.assertFalse(self.window._monitor.isActive())
+            self.assertIsNone(api_client._access)
+            self.assertIsNone(api_client._refresh)
+            self.assertEqual(self.window.phien.devices.count(), 0)
+            self.assertIn("60 giây", self.window.vai_tro.error.text())
+
     def test_doi_lop_ignores_stale_response(self):
         gate_class1 = Event()
         start_screen = self.window.man_bat_dau
@@ -120,21 +151,152 @@ class ClientAsyncUiTests(unittest.TestCase):
         self.assertEqual(start_screen.combo_ca.count(), 1)
         self.assertEqual(start_screen.combo_ca.itemData(0), 202)
 
+    def test_late_snapshot_ignored_after_switch_and_logout(self):
+        mock_api_client.reset_demo_state()
+        mock_api_client.mo_dot_diem_danh(101, "dau_gio")
+        mock_api_client.mo_dot_diem_danh(102, "cuoi_gio")
+        entered, release = Event(), Event()
+        live = self.window.man_diem_danh
+
+        def delayed(ca_id):
+            status = mock_api_client.lay_trang_thai_ca(ca_id)
+            if ca_id == 101:
+                entered.set()
+                release.wait(3)
+            return status
+
+        with patch.object(ui.api_client, "lay_trang_thai_ca", side_effect=delayed), \
+             patch.object(ui.api_client, "dang_xuat"):
+            self.window.chuyen_man_hinh("diem_danh_live", 101, None)
+            _wait_until(entered.is_set)
+            self.window.chuyen_man_hinh("diem_danh_live", 102, None)
+            self.assertFalse(live.nut_gui_ma.isEnabled())
+            release.set()
+            _wait_until(live.nut_gui_ma.isEnabled)
+            self.assertEqual(live._status["ca_hoc_id"], 102)
+            self.assertEqual(live.loai_dot, "cuoi_gio")
+            entered.clear()
+            release.clear()
+            self.window.chuyen_man_hinh("diem_danh_live", 101, None)
+            _wait_until(entered.is_set)
+            live.ma_sv.setText("QA1")
+            live.nut_dang_xuat.click()
+            release.set()
+            _wait_until(lambda: live._status_worker is None)
+            self.assertIsNone(live.ca_hoc_id)
+            self.assertIsNone(live._status)
+            self.assertIsNone(live._scan_round)
+            self.assertFalse(live.ma_sv.text())
+            self.assertFalse(live._timer.isActive())
+            self.assertIs(self.window.stack.currentWidget(), self.window.vai_tro)
+
+    def test_two_live_screens_follow_shared_queue_automatically(self):
+        mock_api_client.reset_demo_state()
+        second = ui.CuaSoChinh(debug=False)
+        self.addCleanup(second.close)
+        with patch.object(ui, "api_client", mock_api_client):
+            a, b = self.window.man_diem_danh, second.man_diem_danh
+            for screen in (a, b):
+                self.assertEqual(screen._timer.interval(), 3000)
+                screen._timer.setInterval(100)
+                screen.vao_man_hinh(101, None)
+            _wait_until(lambda: a.nut_mo_dot.isEnabled() and b.nut_mo_dot.isEnabled())
+            a.nut_mo_dot.click()
+            _wait_until(b.nut_gui_ma.isEnabled)
+            b.ma_sv.setText("B21DCCN001")
+            b.nut_gui_ma.click()
+            _wait_until(lambda: "1 chờ xác nhận" in a.nhan_trang_thai.text())
+            a.nut_xac_nhan.click()
+            _wait_until(lambda: "Đầu giờ đã đóng" in b.nhan_trang_thai.text())
+            self.assertFalse(b.nut_gui_ma.isEnabled())
+            for window in (self.window, second):
+                window.close()
+                _wait_until(lambda: not window._co_tac_vu_dang_chay())
+
+    def test_stale_data_and_reopened_round_after_lost_confirmation(self):
+        mock_api_client.reset_demo_state()
+        with patch.object(ui, "api_client", mock_api_client):
+            mock_api_client.mo_dot_diem_danh(101, "dau_gio")
+            self.window.chuyen_man_hinh("diem_danh_live", 101, None)
+            live = self.window.man_diem_danh
+            _wait_until(live.nut_xac_nhan.isEnabled)
+            old = live._scan_round
+            self.assertEqual(live._stale.interval(), 6000)
+            live._stale.timeout.emit()
+            self.assertIn("Dữ liệu có thể đã cũ", live.nhan_ket_noi.text())
+            self.assertFalse(live.nut_xac_nhan.isEnabled())
+            live.dong_bo_ca()
+            _wait_until(live.nut_xac_nhan.isEnabled)
+            confirm = mock_api_client.xac_nhan_dot_diem_danh
+
+            def reopen(*args):
+                confirm(*args)
+                mock_api_client.mo_dot_diem_danh(101, "dau_gio")
+                raise api_client.RoundOutcomeUnknown()
+
+            with patch.object(mock_api_client, "xac_nhan_dot_diem_danh", side_effect=reopen) as send:
+                live.nut_xac_nhan.click()
+                _wait_until(live.nut_xac_nhan.isEnabled)
+                send.assert_called_once_with(101, *old)
+            self.assertNotEqual(live._scan_round, old)
+            self.assertIn("Chưa xác nhận được", live.nhan_ket_qua.text())
+            self.assertIn("đang mở", live.nhan_ket_qua.text())
+
+    def test_remote_round_changes_and_reconnect(self):
+        mock_api_client.reset_demo_state()
+        with patch.object(ui, "api_client", mock_api_client):
+            self.window.chuyen_man_hinh("diem_danh_live", 101, None)
+            live = self.window.man_diem_danh
+            self.assertFalse(live.nut_gui_ma.isEnabled())
+            _wait_until(live.nut_mo_dot.isEnabled)
+            self.assertTrue(live._timer.isActive())
+            mock_api_client.mo_dot_diem_danh(101, "dau_gio")
+            mock_api_client.gui_ma_sv(101, "dau_gio", "B21DCCN001")
+            live._timer.timeout.emit()
+            _wait_until(live.nut_gui_ma.isEnabled)
+            self.assertIn("1 chờ xác nhận", live.nhan_trang_thai.text())
+            self.assertFalse(live.nut_mo_dot.isEnabled())
+            with patch.object(mock_api_client, "lay_trang_thai_ca", side_effect=TimeoutError):
+                live.dong_bo_ca()
+                _wait_until(lambda: live._status_worker is None)
+                self.assertFalse(live.nut_gui_ma.isEnabled())
+                self.assertFalse(live.nut_xac_nhan.isEnabled())
+            live.dong_bo_ca()
+            _wait_until(live.nut_xac_nhan.isEnabled)
+            mock_api_client.xac_nhan_dot_diem_danh(101, "dau_gio")
+            mock_api_client.mo_dot_diem_danh(101, "cuoi_gio")
+            live.dong_bo_ca()
+            _wait_until(live.nut_mo_dot.isEnabled)
+            self.assertFalse(live.nut_gui_ma.isEnabled())
+            live.combo_dot.setCurrentIndex(1)
+            self.assertTrue(live.nut_gui_ma.isEnabled())
+            mock_api_client.xac_nhan_dot_diem_danh(101, "cuoi_gio")
+            live.dong_bo_ca()
+            _wait_until(lambda: "đã chốt" in live.nhan_trang_thai.text())
+            self.assertFalse(live.nut_gui_ma.isEnabled())
+            self.assertFalse(live.nut_mo_dot.isEnabled())
+            self.window.close()
+            self.assertFalse(live._timer.isActive())
+
+    @patch.object(ui.api_client, "lay_trang_thai_ca", mock_api_client.lay_trang_thai_ca)
     def test_live_actions_run_off_main_thread_and_defer_close(self):
+        mock_api_client.reset_demo_state()
         self.window.chuyen_man_hinh("diem_danh_live", 7, None)
         live = self.window.man_diem_danh
+        _wait_until(live.nut_mo_dot.isEnabled)
         gate = Event()
         threads = []
 
-        def fake_open(ca_id, loai):
+        def fake_open(ca_id, loai, mo_luc):
             threads.append(get_ident())
+            mock_api_client.mo_dot_diem_danh(ca_id, loai, mo_luc=mo_luc)
             return {"ca_hoc_id": ca_id, "loai": loai, "trang_thai": "mo"}
 
         def fake_queue(ca_id, loai):
             threads.append(get_ident())
             return [{"ma_sv": "SV01", "ho_ten": "An", "trang_thai": "cho_xac_nhan"}]
 
-        def fake_confirm(ca_id, loai):
+        def fake_confirm(ca_id, loai, opened):
             threads.append(get_ident())
             gate.wait(2)
             return {"ca_hoc_id": ca_id, "loai": loai, "xac_nhan": 1, "trang_thai": "dong"}
@@ -144,11 +306,11 @@ class ClientAsyncUiTests(unittest.TestCase):
              patch.object(ui.api_client, "xac_nhan_dot_diem_danh", side_effect=fake_confirm, create=True), \
              patch.object(ui.QMessageBox, "information") as info:
             live.mo_dot()
-            _wait_until(lambda: not live.co_tac_vu_dang_chay())
+            _wait_until(live.nut_xac_nhan.isEnabled)
             self.assertIn("Đã mở lượt", live.nhan_ket_qua.text())
 
             live.xem_hang_cho()
-            _wait_until(lambda: not live.co_tac_vu_dang_chay())
+            _wait_until(live.nut_xac_nhan.isEnabled)
             info.assert_called_once()
             self.assertIn("SV01", info.call_args[0][2])
 
@@ -196,6 +358,117 @@ class ScanFeedbackTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = ui.QApplication.instance() or ui.QApplication([])
+
+    def test_revoked_camera_stops_before_next_synthetic_frame(self):
+        window = ui.CuaSoChinh(debug=False)
+        self.addCleanup(window.close)
+        mock_api_client.reset_demo_state()
+        mock_api_client.mo_dot_diem_danh(101, "dau_gio")
+        with patch.object(ui.api_client, "lay_trang_thai_ca", mock_api_client.lay_trang_thai_ca), \
+             patch.object(camera_worker.CameraWorker, "start"), \
+             patch.multiple(api_client, _access="qa", _refresh="r", _expires=float("inf"),
+                            BASE_URL="http://127.0.0.1:8000"), \
+             patch("api_client.requests.request") as send:
+            send.return_value.status_code = 403
+            window.chuyen_man_hinh("diem_danh_live", 101, 0)
+            live = window.man_diem_danh
+            _wait_until(live.nut_xac_nhan.isEnabled)
+            worker = live.worker
+            worker._lan_gui = float("-inf")
+            worker.khoang_cach_giay = 0
+            frame = np.zeros((24, 24, 3), np.uint8)
+            worker._xu_ly_frame(frame)
+            worker._xu_ly_frame(frame)
+            send.assert_called_once()
+            self.assertIsNone(api_client._access)
+            self.assertIsNone(api_client._refresh)
+            self.assertIsNone(live.worker)
+            self.assertFalse(live._timer.isActive())
+            self.assertIs(window.stack.currentWidget(), window.vai_tro)
+            self.assertIn("không còn quyền", window.vai_tro.error.text())
+
+    def test_camera_discards_late_results_and_pauses_on_close(self):
+        frame = np.zeros((24, 24, 3), np.uint8)
+        worker = camera_worker.CameraWorker(7, None, khoang_cach_giay=0)
+        worker._lan_gui = float("-inf")
+        results, preview = [], []
+        worker.ket_qua_diem_danh.connect(results.append)
+        worker.khung_hinh_moi.connect(preview.append)
+        def old(*args):
+            worker.dat_luot(None)
+            return {"ket_qua": ["old"]}
+        worker.dat_luot(old)
+        worker._xu_ly_frame(frame)
+        worker._xu_ly_frame(frame)
+        worker.dat_luot(lambda *_: {"ket_qua": ["new"]})
+        worker._xu_ly_frame(frame)
+        self.assertEqual(len(preview), 3)
+        self.assertEqual(results, [{"ket_qua": ["new"]}])
+
+    def test_busy_preview_and_recovery_with_new_frame(self):
+        live = ui.ManHinhDiemDanhLive(lambda *args: None)
+        self.addCleanup(live.deleteLater)
+        worker = camera_worker.CameraWorker(7, api_client.goi_diem_danh)
+        live.worker = worker
+        worker._lan_gui = float("-inf")
+        previews, errors = [], []
+        worker.khung_hinh_moi.connect(previews.append)
+        worker.loi.connect(errors.append)
+        worker.ket_qua_diem_danh.connect(live.cap_nhat_ket_qua)
+        live.cac_khuon_mat_hien_tai = [{"ho_ten": "QA"}]
+        with patch.multiple(api_client, _access="qa", _expires=float("inf"),
+                            BASE_URL="http://127.0.0.1:8000"), \
+             patch("api_client.requests.request") as request, \
+             patch("camera_worker.random.uniform", return_value=.25), \
+             patch("camera_worker.time.monotonic") as clock:
+            def frame(at, value):
+                clock.return_value = at
+                worker._xu_ly_frame(np.full((24, 24, 3), value, np.uint8))
+
+            response = request.return_value
+            response.status_code = 503
+            response.headers = {"Retry-After": "1"}
+            frame(0, 0)
+            self.assertIn("Máy chủ đang bận", live.nhan_ket_qua.text())
+            self.assertEqual(live.cac_khuon_mat_hien_tai, [])
+            frame(2, 10)
+            self.assertEqual(request.call_count, 1)
+            frame(2.25, 20)
+            self.assertIn("4 giây", live.nhan_ket_qua.text())
+            frame(6.4, 30)
+            self.assertEqual(request.call_count, 2)
+            response.status_code = 200
+            response.json.return_value = {"ket_qua": [{"nhan_dien": True, "ho_ten": "QA"}]}
+            frame(6.5, 40)
+            self.assertIn("Chờ giảng viên", live.nhan_ket_qua.text())
+            self.assertEqual(len(previews), 5)
+            import base64
+            self.assertEqual(base64.b64decode(request.call_args.kwargs["json"]["frame_base64"]),
+                             previews[-1])
+            response.status_code = 503
+            frame(8.5, 50)
+            self.assertIn("2 giây", live.nhan_ket_qua.text())
+            worker.dung_lai()
+            frame(100, 60)
+            self.assertEqual(request.call_count, 4)
+            self.assertEqual(errors, [])
+
+    def test_retry_hint_only_for_busy_scans(self):
+        with patch.multiple(api_client, _access="qa", _expires=float("inf"),
+                            BASE_URL="http://127.0.0.1:8000"), \
+             patch("api_client.requests.request") as request:
+            response = request.return_value
+            response.status_code = 503
+            response.headers = {"Retry-After": "7"}
+            with self.assertRaises(api_client.ScanBusy) as busy:
+                api_client.goi_diem_danh(1, "AAAA")
+            self.assertEqual(busy.exception.seconds, 7)
+            with self.assertRaisesRegex(RuntimeError, "không khả dụng"):
+                api_client.lay_danh_sach_lop()
+            for headers in ({}, {"Retry-After": "xyz"}):
+                response.headers = headers
+                with self.assertRaisesRegex(RuntimeError, "không khả dụng"):
+                    api_client.goi_diem_danh(1, "AAAA")
 
     def test_phan_loai_phan_hoi_quet_three_states(self):
         loai_ok, msg_ok = ui.phan_loai_phan_hoi_quet(
@@ -253,6 +526,41 @@ class ScanFeedbackTests(unittest.TestCase):
         self.assertEqual(loai_off, "thanh_cong")
         self.assertIn("Ngoại tuyến (SQLite)", msg_off)
         self.assertIn("chờ đồng bộ", msg_off)
+
+    def test_offline_camera_keeps_round_and_never_calls_server(self):
+        from unittest.mock import Mock
+        store = Mock()
+        store.cache_summary.return_value = {"students": 1}
+        live = ui.ManHinhDiemDanhLive(Mock())
+        self.addCleanup(live.close)
+        with patch.object(ui, "LocalAttendanceCore") as core, patch.object(ui, "CameraWorker") as camera, \
+             patch.object(ui.api_client, "lay_trang_thai_ca") as status, \
+             patch.object(ui.api_client, "goi_diem_danh") as online:
+            live.vao_man_hinh("101", 0, offline=True, offline_store=store)
+            self.assertFalse(live._timer.isActive())
+            first = camera.return_value.dat_luot.call_args.args[0]
+            live.combo_dot.setCurrentIndex(live.combo_dot.findData("cuoi_gio"))
+            last = camera.return_value.dat_luot.call_args.args[0]
+            first("101", "a")
+            last("101", "b")
+            self.assertEqual([c.kwargs["loai_dot"] for c in core.return_value.process_frame_base64.call_args_list],
+                             ["dau_gio", "cuoi_gio"])
+            live.roi_ca()
+            self.assertIsNone(live._offline_core)
+            status.assert_not_called()
+            online.assert_not_called()
+
+    def test_offline_sync_stops_on_revocation_without_marking_pending_rows(self):
+        from unittest.mock import Mock
+        store = Mock()
+        store.get_pending_attendance.return_value = [
+            dict(ca_hoc_id=101, loai_dot="dau_gio", ma_sv=code, request_id=code)
+            for code in ("SV1", "SV2")]
+        send = Mock(side_effect=api_client.SessionEnded(403))
+        with self.assertRaises(api_client.SessionEnded):
+            ui.sync_pending_attendance(store, send, stop_on=(api_client.SessionEnded,))
+        send.assert_called_once_with(101, "dau_gio", "SV1")
+        store.mark_attendance_synced.assert_not_called()
 
     def test_offline_ui_cache_record_sync_and_clear_workflow(self):
         import tempfile

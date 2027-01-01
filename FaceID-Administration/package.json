@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "test:auth": "node qa-auth.js",
+    "test:security": "node qa-auth.js --security",
     "test:load": "node qa-auth.js --load",
     "test:faces": "node qa-auth.js --faces",
     "test:faces:ai": "node qa-auth.js --faces --ai",

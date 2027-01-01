@@ -1,4 +1,6 @@
 """Kiểm tra danh tính với Supabase Auth và phân quyền vai trò từ PostgreSQL."""
+import base64
+import json
 import os
 from contextlib import closing
 from dataclasses import dataclass
@@ -8,12 +10,31 @@ from uuid import UUID
 import requests
 import psycopg2
 from db import get_connection, scan_connection
-from fastapi import Depends, HTTPException
+from fastapi import Depends, Header, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 
+def _require_live_auth(cur, uid, sid):
+    cur.execute("SELECT 1 FROM auth.sessions WHERE id=%s AND user_id=%s", (sid, uid))
+    if not cur.fetchone():
+        raise HTTPException(401, "Phiên đăng nhập đã kết thúc")
+
+
+@dataclass(frozen=True, kw_only=True)
+class SessionGuard:
+    session: str
+
+    def check_session(self, cur):
+        cur.execute("""SELECT auth_session FROM PhienGiangVien WHERE id=%s AND user_id=%s
+                       AND ended_at IS NULL FOR SHARE""", (self.session, self.uid))
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(401, "Phiên đăng nhập đã kết thúc")
+        _require_live_auth(cur, self.uid, row[0])
+
+
 @dataclass(frozen=True)
-class Teacher:
+class Teacher(SessionGuard):
     uid: str
     classes: tuple[int, ...]
 
@@ -29,6 +50,7 @@ class Teacher:
         if not row:
             raise HTTPException(404, "Không tìm thấy ca học")
         self.require_class(row[0])
+        self.check_session(cur)
         # Kiểm tra lại sau khi chờ AI hoặc khóa ca. Giữ phân công đến cuối giao dịch.
         cur.execute(
             """SELECT 1 FROM NguoiDungHeThong u
@@ -41,11 +63,15 @@ class Teacher:
 
 
 @dataclass(frozen=True)
-class AdminUser:
+class Reviewer(SessionGuard):
     uid: str
 
+
+@dataclass(frozen=True)
+class AdminUser(Reviewer):
     def require_active(self, cur):
         """Khóa chia sẻ bản ghi quản trị viên đến cuối giao dịch để chống thu hồi quyền giữa chừng."""
+        self.check_session(cur)
         cur.execute(
             """SELECT 1 FROM NguoiDungHeThong
                WHERE user_id = %s AND is_active AND vai_tro = 'dev_admin'
@@ -57,7 +83,7 @@ class AdminUser:
 
 
 @dataclass(frozen=True)
-class StudentUser:
+class StudentUser(SessionGuard):
     uid: str
     sinh_vien_id: int
     ma_sv: str
@@ -65,6 +91,7 @@ class StudentUser:
     def require_own_profile(self, cur, sinh_vien_id: int):
         if sinh_vien_id != self.sinh_vien_id:
             raise HTTPException(403, "Bạn chỉ được thao tác trên hồ sơ của chính mình")
+        self.check_session(cur)
         cur.execute(
             """SELECT s.id, s.ma_sv, (s.vector_tho IS NOT NULL OR s.vector_khuon_mat IS NOT NULL)
                FROM NguoiDungHeThong u
@@ -105,7 +132,39 @@ def _verify_supabase_uid(auth: HTTPAuthorizationCredentials | None) -> str:
         raise unavailable from None
 
 
-def current_teacher(auth: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False))):
+def _verified_session_id(token, uid):
+    # Read only after Supabase verified this exact bearer via /auth/v1/user.
+    try:
+        _, payload, _ = token.split(".")
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        if str(UUID(claims["sub"])) != uid:
+            raise ValueError
+        return str(UUID(claims["session_id"]))
+    except (ValueError, TypeError, KeyError, AttributeError):
+        raise HTTPException(401, "Phiên đăng nhập không hợp lệ") from None
+
+
+def _track_session(cur, uid, sid, platform):
+    _require_live_auth(cur, uid, sid)
+    cur.execute("""INSERT INTO PhienGiangVien(user_id, auth_session, platform)
+                   VALUES (%s,%s,%s) ON CONFLICT (auth_session) DO NOTHING RETURNING id""",
+                (uid, sid, platform))
+    created = cur.fetchone()
+    if created:
+        return str(created[0])
+    cur.execute("""UPDATE PhienGiangVien SET last_seen=now()
+                   WHERE user_id=%s AND auth_session=%s AND ended_at IS NULL
+                     AND last_seen < now() - interval '15 seconds'""", (uid, sid))
+    cur.execute("""SELECT id FROM PhienGiangVien WHERE user_id=%s AND auth_session=%s
+                   AND ended_at IS NULL""", (uid, sid))
+    row = cur.fetchone()
+    if not row:
+        raise HTTPException(401, "Phiên điểm danh đã kết thúc")
+    return str(row[0])
+
+
+def current_teacher(auth: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False)),
+                    x_faceid_platform: str = Header(default="Other")):
     uid = _verify_supabase_uid(auth)
     try:
         with scan_connection(get_connection) as conn, conn.cursor() as cur:
@@ -115,11 +174,35 @@ def current_teacher(auth: HTTPAuthorizationCredentials | None = Depends(HTTPBear
                    WHERE u.user_id = %s AND u.is_active AND u.vai_tro = 'giang_vien'""",
                 (uid,))
             classes = tuple(row[0] for row in cur.fetchall())
+            if not classes:
+                raise HTTPException(403, "Chưa có phân công lớp hợp lệ")
+            sid = _verified_session_id(auth.credentials, uid)
+            platform = x_faceid_platform if x_faceid_platform in ("Windows", "Linux", "macOS") else "Other"
+            session = _track_session(cur, uid, sid, platform)
+            conn.commit()
     except psycopg2.Error:
         raise HTTPException(503, "Không thể kiểm tra phân công giảng viên") from None
-    if not classes:
-        raise HTTPException(403, "Chưa có phân công lớp hợp lệ")
-    return Teacher(uid, classes)
+    return Teacher(uid, classes, session=session)
+
+
+def _profile_session(conn, cur, uid, auth):
+    sid = _verified_session_id(auth.credentials, uid)
+    session = _track_session(cur, uid, sid, "FastAPI")
+    conn.commit()
+    return session
+
+
+def current_reviewer(auth: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False))):
+    uid = _verify_supabase_uid(auth)
+    try:
+        with closing(get_connection()) as conn, conn.cursor() as cur:
+            cur.execute("""SELECT 1 FROM NguoiDungHeThong WHERE user_id=%s AND is_active
+                           AND vai_tro IN ('dev_admin','giang_vien')""", (uid,))
+            if not cur.fetchone():
+                raise HTTPException(403, "Không có quyền xem yêu cầu")
+            return Reviewer(uid, session=_profile_session(conn, cur, uid, auth))
+    except psycopg2.Error:
+        raise HTTPException(503, "Không thể kiểm tra phiên duyệt") from None
 
 
 def current_admin(auth: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False))):
@@ -131,12 +214,11 @@ def current_admin(auth: HTTPAuthorizationCredentials | None = Depends(HTTPBearer
                    WHERE user_id = %s AND is_active AND vai_tro = 'dev_admin'""",
                 (uid,),
             )
-            ok = cur.fetchone() is not None
+            if cur.fetchone() is not None:
+                return AdminUser(uid, session=_profile_session(conn, cur, uid, auth))
     except psycopg2.Error:
         raise HTTPException(503, "Không thể kiểm tra quyền quản trị viên") from None
-    if not ok:
-        raise HTTPException(403, "Chỉ quản trị viên đang hoạt động mới được thực hiện thao tác này")
-    return AdminUser(uid)
+    raise HTTPException(403, "Chỉ quản trị viên đang hoạt động mới được thực hiện thao tác này")
 
 
 def current_student(auth: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False))):
@@ -150,11 +232,11 @@ def current_student(auth: HTTPAuthorizationCredentials | None = Depends(HTTPBear
                 (uid,),
             )
             row = cur.fetchone()
+            if row:
+                return StudentUser(uid, row[0], row[1], session=_profile_session(conn, cur, uid, auth))
     except psycopg2.Error:
         raise HTTPException(503, "Không thể kiểm tra hồ sơ sinh viên") from None
-    if not row:
-        raise HTTPException(403, "Tài khoản sinh viên chưa được kích hoạt hoặc chưa liên kết hồ sơ")
-    return StudentUser(uid, row[0], row[1])
+    raise HTTPException(403, "Tài khoản sinh viên chưa được kích hoạt hoặc chưa liên kết hồ sơ")
 
 
 TeacherDep = Annotated[Teacher, Depends(current_teacher)]

@@ -51,6 +51,7 @@ _SINH_VIEN_THEO_LOP: dict[int, list[dict]] = {
 # Trạng thái trong RAM cho buổi demo
 _TRANG_THAI_DOT: dict[tuple[int, str], str] = {}
 _DONG_LUC: dict[tuple[int, str], str] = {}
+_MO_LUC: dict[tuple[int, str], str] = {}
 _HANG_CHO: dict[tuple[int, str], list[dict]] = {}
 _LICH_SU_DIEM_DANH: dict[int, dict[int, dict]] = {}
 _BO_DEM_QUET: dict[tuple[int, str], int] = {}
@@ -72,6 +73,7 @@ def reset_demo_state() -> None:
     with _LOCK:
         _TRANG_THAI_DOT.clear()
         _DONG_LUC.clear()
+        _MO_LUC.clear()
         _HANG_CHO.clear()
         _LICH_SU_DIEM_DANH.clear()
         _BO_DEM_QUET.clear()
@@ -133,9 +135,12 @@ def lay_danh_sach_lop() -> list:
 
 
 def lay_danh_sach_ca(lop_id: int) -> list:
+    with _LOCK:
+        active = {key for key, state in _TRANG_THAI_DOT.items() if state == "mo"}
     return [
         {
             "id": ca["id"],
+            "luot_dang_mo": [key for key in ("dau_gio", "cuoi_gio") if (ca["id"], key) in active],
             "ngay": ca["ngay"],
             "gio_bat_dau": ca["gio_bat_dau"],
             "gio_ket_thuc": ca["gio_ket_thuc"],
@@ -144,12 +149,33 @@ def lay_danh_sach_ca(lop_id: int) -> list:
     ]
 
 
-def mo_dot_diem_danh(ca_hoc_id: int, loai: str, giang_vien_id: str | None = None) -> dict:
+def lay_trang_thai_ca(ca_hoc_id: int) -> dict:
+    with _LOCK:
+        rounds = {}
+        for loai in ("dau_gio", "cuoi_gio"):
+            key = (ca_hoc_id, loai)
+            rounds[loai] = dict(trang_thai=_TRANG_THAI_DOT.get(key, "chua_mo"),
+                                mo_luc=_MO_LUC.get(key),
+                                so_cho=sum(h["trang_thai"] == "cho_xac_nhan" for h in _HANG_CHO.get(key, [])))
+        return dict(ca_hoc_id=ca_hoc_id, da_chot=_da_chot_ca_locked(ca_hoc_id), cac_dot=rounds)
+
+
+def _kiem_tra_luot(key, mo_luc):
+    if mo_luc is not None and mo_luc != _MO_LUC.get(key):
+        raise ValueError("Lượt điểm danh đã thay đổi.")
+
+
+def mo_dot_diem_danh(ca_hoc_id: int, loai: str, giang_vien_id: str | None = None, *, mo_luc=None) -> dict:
     with _LOCK:
         key = (ca_hoc_id, loai)
+        if _da_chot_ca_locked(ca_hoc_id):
+            raise RuntimeError("Ca học đã chốt đủ hai lượt.")
+        if mo_luc is not None and mo_luc != _MO_LUC.get(key, ""):
+            raise ValueError("Lượt điểm danh đã thay đổi.")
         if _TRANG_THAI_DOT.get(key) == "mo":
             raise RuntimeError("Đợt điểm danh đang mở.")
         _TRANG_THAI_DOT[key] = "mo"
+        _MO_LUC[key] = datetime.now(timezone.utc).isoformat()
         _DONG_LUC.pop(key, None)
         _HANG_CHO.setdefault(key, [])
         _BO_DEM_QUET[key] = 0
@@ -161,7 +187,7 @@ def mo_dot_diem_danh(ca_hoc_id: int, loai: str, giang_vien_id: str | None = None
         }
 
 
-def gui_ma_sv(ca_hoc_id: int, loai_dot: str, ma_sv: str) -> dict:
+def gui_ma_sv(ca_hoc_id: int, loai_dot: str, ma_sv: str, mo_luc=None) -> dict:
     global _NEXT_HANG_CHO_ID
 
     ma_chuan = ma_sv.strip()
@@ -170,6 +196,7 @@ def gui_ma_sv(ca_hoc_id: int, loai_dot: str, ma_sv: str) -> dict:
 
     with _LOCK:
         key = (ca_hoc_id, loai_dot)
+        _kiem_tra_luot(key, mo_luc)
         if _TRANG_THAI_DOT.get(key) != "mo":
             raise ValueError("Lượt điểm danh chưa mở hoặc đã đóng")
 
@@ -197,11 +224,12 @@ def gui_ma_sv(ca_hoc_id: int, loai_dot: str, ma_sv: str) -> dict:
         return {"ho_ten": sv["ho_ten"], "da_co_trong_hang_cho": False}
 
 
-def goi_diem_danh(ca_hoc_id: int, frame_base64: str, loai_dot: str = "dau_gio") -> dict:
+def goi_diem_danh(ca_hoc_id: int, frame_base64: str, loai_dot: str = "dau_gio", mo_luc=None) -> dict:
     global _NEXT_HANG_CHO_ID
 
     with _LOCK:
         key = (ca_hoc_id, loai_dot)
+        _kiem_tra_luot(key, mo_luc)
         if _TRANG_THAI_DOT.get(key) != "mo":
             ten_dot = "đầu giờ" if loai_dot == "dau_gio" else "cuối giờ"
             raise RuntimeError(
@@ -272,9 +300,10 @@ def lay_hang_cho_diem_danh(ca_hoc_id: int, loai: str) -> list:
         return [dict(item) for item in _HANG_CHO.get((ca_hoc_id, loai), [])]
 
 
-def xac_nhan_dot_diem_danh(ca_hoc_id: int, loai: str) -> dict:
+def xac_nhan_dot_diem_danh(ca_hoc_id: int, loai: str, mo_luc=None) -> dict:
     with _LOCK:
         key = (ca_hoc_id, loai)
+        _kiem_tra_luot(key, mo_luc)
         if _TRANG_THAI_DOT.get(key) != "mo":
             raise RuntimeError("Đợt điểm danh chưa mở hoặc đã đóng.")
 

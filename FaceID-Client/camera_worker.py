@@ -1,4 +1,6 @@
 import time
+import random
+from api_client import ScanBusy, SessionEnded
 from threading import Event, Lock, Thread
 
 import numpy as np
@@ -50,6 +52,8 @@ def chon_camera_theo_chi_so(
 
 
 class CameraWorker(QThread):
+    het_phien = pyqtSignal(object)
+    _phan_hoi = pyqtSignal(object, object, str)
     khung_hinh_moi = pyqtSignal(bytes)      # phát khung hình JPEG mới cho main thread vẽ
     ket_qua_diem_danh = pyqtSignal(dict)    # phát kết quả trả về từ API điểm danh
     loi = pyqtSignal(str)                   # báo lỗi (mất camera, lỗi gọi API...)
@@ -73,7 +77,26 @@ class CameraWorker(QThread):
         self._pending_event = Event()
         self._pending_jpeg: bytes | None = None
         self._ai_busy = False
+        self._retry_at = 0.0
+        self._busy_count = 0
         self._ai_thread: Thread | None = None
+        self._phan_hoi.connect(self._nhan_phan_hoi)
+
+    def _nhan_phan_hoi(self, callback, result, error):
+        # Recheck on the GUI thread, after any queued change of round.
+        if not self._dang_chay or callback is not self.goi_api_diem_danh:
+            return
+        if error:
+            self.loi.emit(error)
+        else:
+            self.ket_qua_diem_danh.emit(result)
+
+    def dat_luot(self, callback):
+        """Discard queued frames on round changes. None keeps only the preview."""
+        with self._state_lock:
+            self.goi_api_diem_danh = callback
+            self._pending_jpeg = None
+            self._pending_event.clear()
 
     def dung_lai(self):
         self._dang_chay = False
@@ -182,6 +205,7 @@ class CameraWorker(QThread):
                 continue
             with self._state_lock:
                 jpeg = self._pending_jpeg
+                callback = self.goi_api_diem_danh
                 self._pending_jpeg = None
                 self._pending_event.clear()
                 if jpeg is None:
@@ -189,24 +213,38 @@ class CameraWorker(QThread):
                 self._ai_busy = True
             try:
                 if self._dang_chay:
-                    self._gui_khung_hinh_ai(jpeg)
+                    self._gui_khung_hinh_ai(jpeg, callback)
             finally:
                 with self._state_lock:
                     self._ai_busy = False
 
-    def _gui_khung_hinh_ai(self, jpeg: bytes):
+    def _gui_khung_hinh_ai(self, jpeg: bytes, callback):
         try:
-            result = self.goi_api_diem_danh(
+            result = callback(
                 self.ca_hoc_id,
                 base64.b64encode(jpeg).decode("ascii"),
             )
-            if self._dang_chay:
-                self.ket_qua_diem_danh.emit(result)
+            self._busy_count = 0
+            self._phan_hoi.emit(callback, result, "")
+        except SessionEnded as exc:
+            self.dung_lai()
+            self.het_phien.emit(exc)
+        except ScanBusy as busy:
+            # Spread retries across devices. Never resubmit a stored image.
+            self._busy_count = min(5, self._busy_count + 1)
+            interval = max(1, self.khoang_cach_giay)
+            delay = max(busy.seconds, interval, min(16, interval * 2 ** (self._busy_count - 1)))
+            with self._state_lock:
+                self._retry_at = time.monotonic() + delay + random.uniform(0, .5)
+            self._phan_hoi.emit(callback, {"trang_thai": "may_chu_ban", "thu_lai_sau": delay}, "")
         except Exception as e:
-            if self._dang_chay:
-                self.loi.emit(f"Lỗi gọi API điểm danh: {e}")
+            self._busy_count = 0
+            self._phan_hoi.emit(callback, None, f"Lỗi gọi API điểm danh: {e}")
 
     def _xu_ly_frame(self, frame):
+        callback = self.goi_api_diem_danh
+        if not self._dang_chay:
+            return
         ok, buffer = cv2.imencode(".jpg", frame)
         if not ok:
             return
@@ -215,16 +253,17 @@ class CameraWorker(QThread):
         now = time.monotonic()
         if now - self._lan_gui < self.khoang_cach_giay:
             return
-        if self._ai_thread is not None and self._ai_thread.is_alive():
-            with self._state_lock:
-                if self._ai_busy or self._pending_jpeg is not None:
-                    return
+        with self._state_lock:
+            if (callback is None or callback is not self.goi_api_diem_danh
+                    or not self._dang_chay or now < self._retry_at
+                    or self._ai_busy or self._pending_jpeg is not None):
+                return
+            self._lan_gui = now
+            if self._ai_thread is not None and self._ai_thread.is_alive():
                 self._pending_jpeg = jpeg
-                self._lan_gui = now
-            self._pending_event.set()
-            return
-        self._lan_gui = now
-        self._gui_khung_hinh_ai(jpeg)
+                self._pending_event.set()
+                return
+        self._gui_khung_hinh_ai(jpeg, callback)
 
 
 if __name__ == "__main__":

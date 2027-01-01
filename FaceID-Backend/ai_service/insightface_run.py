@@ -1,4 +1,7 @@
+import asyncio
 import base64
+from concurrent.futures import ThreadPoolExecutor
+from threading import BoundedSemaphore
 import logging
 import os
 import cv2
@@ -24,6 +27,27 @@ app = FastAPI(
 app_ai = None
 _loaded_device: str | None = None
 _active_provider: str = "CPUExecutionProvider"
+
+# DirectML sessions share a single inference worker. Bound queued image payloads.
+_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="face-inference")
+_capacity = int(os.getenv("FACE_AI_CAPACITY", "16"))
+if not 1 <= _capacity <= 64:
+    raise ValueError("FACE_AI_CAPACITY must be in 1..64")
+_slots = BoundedSemaphore(_capacity)
+
+
+async def _infer(fn, payload):
+    slots = _slots
+    if not slots.acquire(blocking=False):
+        raise HTTPException(503, "AI đang bận, vui lòng thử lại.", headers={"Retry-After": "1"})
+    try:
+        job = _worker.submit(fn, payload)
+    except Exception:
+        slots.release()
+        raise
+    # A cancelled HTTP task can leave native inference running.
+    job.add_done_callback(lambda _: slots.release())
+    return await asyncio.wrap_future(job)
 
 # Experimental defaults, independent of detection confidence and cosine distance.
 MIN_LIGHT = float(os.getenv("FACE_MIN_LIGHT", "40"))
@@ -110,7 +134,10 @@ async def register_face(file: UploadFile = File(...)):
     Endpoint nhận file ảnh nhị phân (UploadFile) từ form đăng ký sinh viên.
     Yêu cầu ảnh có đúng một khuôn mặt và trả về embedding của khuôn mặt đó.
     """
-    contents = await file.read()
+    return await _infer(_register_image, await file.read())
+
+
+def _register_image(contents):
     if not contents:
         raise HTTPException(400, "Ảnh bị lỗi hoặc trống")
     nparr = np.frombuffer(contents, np.uint8)
@@ -143,6 +170,10 @@ async def register_face(file: UploadFile = File(...)):
 
 @app.post("/api/v1/process-frame", summary="Xử lý frame hình webcam thời gian thực")
 async def process_frame(payload: FrameRequest):
+    return await _infer(_process_frame, payload)
+
+
+def _process_frame(payload: FrameRequest):
     """
     Endpoint nhận chuỗi ảnh Base64 từ luồng Webcam của Frontend.
     Trả về danh sách tất cả các mặt xuất hiện trong khung hình kèm BBox và Vector 512-D.

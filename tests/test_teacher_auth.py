@@ -66,6 +66,33 @@ class TeacherTests(unittest.TestCase):
             self.assertEqual(token.call_args.kwargs["json"], {"refresh_token": "r"})
             self.assertEqual(req.call_args.kwargs["headers"]["Authorization"], "Bearer new")
 
+    def test_refresh_denied_vs_temporary_failure(self):
+        self.enterContext(patch.multiple(api_client, _access="qa", _refresh="old", _expires=0))
+        with patch("api_client.requests.post") as token, patch("api_client.requests.request") as send:
+            token.return_value.status_code = 503
+            with self.assertRaisesRegex(RuntimeError, "tạm thời"):
+                api_client.lay_trang_thai_ca(1)
+            self.assertEqual(api_client._refresh, "old")
+            token.return_value.status_code = 400
+            with self.assertRaises(api_client.SessionEnded):
+                api_client.lay_trang_thai_ca(1)
+            self.assertIsNone(api_client._refresh)
+            self.assertIsNone(api_client._access)
+            send.assert_not_called()
+
+    def test_late_denial_cannot_clear_next_session(self):
+        self.enterContext(patch.multiple(api_client, _access="old", _refresh="r", _expires=float("inf")))
+        def switch(*args, **kwargs):
+            api_client.dang_xuat()
+            api_client.dang_nhap("qa@example.invalid", "qa")
+            return Mock(status_code=401)
+        with patch("api_client.requests.request", side_effect=switch), patch("api_client.requests.post") as token:
+            token.return_value.status_code = 200
+            token.return_value.json.return_value = dict(access_token="new", refresh_token="rr", expires_in=3600)
+            with self.assertRaisesRegex(RuntimeError, "phiên đăng nhập cũ"):
+                api_client.lay_trang_thai_ca(1)
+            self.assertEqual(api_client._access, "new")
+
     def test_device_session_stable_across_frames(self):
         with patch.object(api_client, "_api") as send:
             for frame in ("AAAA", "AAAB"):
@@ -92,6 +119,7 @@ class TeacherTests(unittest.TestCase):
         with conn, conn.cursor() as cur:
             cur.execute("CREATE SCHEMA " + schema)
             cur.execute((ROOT / "FaceID-Database/schema_postgres.sql").read_text("utf8"))
+            cur.execute((ROOT / "FaceID-Database/migration_teacher_sessions.sql").read_text("utf8"))
             cur.execute("CREATE TABLE NguoiDungHeThong(user_id uuid PRIMARY KEY, vai_tro text, is_active boolean)")
             cur.execute("CREATE TABLE PhanCongGiangVien(giang_vien_id uuid, lop_id int)")
             for i in (1, 2):
@@ -107,8 +135,16 @@ class TeacherTests(unittest.TestCase):
         self.addCleanup(cleanup)
         self.db.side_effect = connect
         self.role_db.side_effect = connect
+        import teacher_auth
+        # This schema-only fixture has no GoTrue. qa-security.js exercises real auth.sessions.
+        self.enterContext(patch("teacher_auth._require_live_auth"))
+        self.enterContext(patch("main._reconcile_sessions"))
+        verified_id = teacher_auth._verified_session_id
+        self.enterContext(patch("teacher_auth._verified_session_id",
+                                new=lambda token, uid: str(UUID(int=int(token))) if token.isdigit()
+                                else verified_id(token, uid)))
         self.auth.side_effect = lambda url, headers, **kw: Mock(
-            status_code=200, json=lambda: {"id": identity(int(headers["Authorization"].split()[1]))["id"],
+            status_code=200, json=lambda: {"id": identity(int(headers["Authorization"].split()[1]) % 100)["id"],
                                            "app_metadata": identity(1)["app_metadata"]})
         return conn
 
@@ -116,6 +152,67 @@ class TeacherTests(unittest.TestCase):
         config = conn.get_dsn_parameters()
         return {**{k: config[k] for k in ("host", "port", "dbname", "user", "options")},
                 "password": os.environ["FACEID_QA_PASSWORD"]}
+
+    @unittest.skipUnless(os.getenv("FACEID_QA_PORT"), "Requires isolated local PostgreSQL with vector")
+    def test_refresh_cannot_reactivate_revoked_session(self):
+        import base64
+        import json
+        self.prepare_classes()
+        self.auth.side_effect = None
+        self.auth.return_value = Mock(status_code=200, json=lambda: identity(1))
+        def request(claims):
+            # The fixture simulates the provider's verification of the entire token.
+            payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+            return self.client.get(API + "/phien", headers={"Authorization": f"Bearer qa.{payload}.fixture"})
+        sid = str(uuid4())
+        claims = dict(sub=identity(1)["id"], session_id=sid)
+        self.assertEqual(request({}).status_code, 401)
+        self.assertEqual(request(dict(claims, sub=identity(2)["id"])).status_code, 401)
+        initial = request(claims).json()["sessions"][0]["id"]
+        self.assertEqual(request(dict(claims, iat=10)).json()["sessions"][0]["id"], initial)
+        self.client.post(API + f"/phien/{initial}/thu-hoi", headers={"Authorization": "Bearer 1"}).raise_for_status()
+        self.assertEqual(request(dict(claims, iat=20)).status_code, 401)
+
+    @unittest.skipUnless(os.getenv("FACEID_QA_PORT"), "Requires isolated local PostgreSQL with vector")
+    def test_teacher_devices(self):
+        self.prepare_classes()
+        url = API + "/phien"
+        def switch(token):
+            self.client.headers["Authorization"] = f"Bearer {token}"
+        switch(1)
+        first = self.client.get(url).json()["sessions"][0]["id"]
+        switch(101)
+        devices = self.client.get(url).json()
+        self.assertEqual(len(devices["sessions"]), 2)
+        self.assertEqual(len(devices["events"]), 2)
+        second = devices["sessions"][0]["id"]
+        self.assertNotEqual(first, second)
+        revoke = url + "/" + first + "/thu-hoi"
+        switch(2)
+        self.assertEqual(self.client.post(revoke).status_code, 404)
+        switch(1)
+        self.assertEqual(self.client.post(revoke).status_code, 409)
+        self.client.post(API + "/ca-hoc/1/dot-diem-danh/dau_gio/mo").raise_for_status()
+
+        def revoke_mid_scan(*args, **kwargs):
+            self.client.post(revoke, headers={"Authorization": "Bearer 101"}).raise_for_status()
+            return [dict(vector=[1.] * 512, bbox=[0, 0, 50, 50])]
+        with patch("main.ai_core_client.process_frame", side_effect=revoke_mid_scan) as ai:
+            response = self.client.post(API + "/diem-danh", json=dict(ca_hoc_id=1, frame_base64="qa"))
+            self.assertEqual(response.status_code, 401)
+            ai.assert_called_once()
+        self.assertEqual(self.client.get(CLASSES).status_code, 401)
+        switch(101)
+        self.assertEqual(self.client.get(API + "/ca-hoc/1/dot-diem-danh/dau_gio/hang-cho").json(), [])
+        self.assertEqual(self.client.post(revoke).status_code, 404)
+        result = self.client.get(url).json()
+        self.assertEqual(len(result["sessions"]), 1)
+        self.assertEqual(result["events"][0]["actor"], second)
+        self.client.post(url + "/dang-xuat").raise_for_status()
+        self.assertEqual(self.client.get(url).status_code, 401)
+        switch(201)
+        logs = self.client.get(url).json()["events"]
+        self.assertCountEqual([e["action"] for e in logs], ["login"] * 3 + ["logout", "revoke"])
 
     @unittest.skipUnless(os.getenv("FACEID_QA_PORT"), "Requires isolated local PostgreSQL with vector")
     def test_scan_pool_isolation(self):
@@ -251,6 +348,72 @@ class TeacherTests(unittest.TestCase):
             self.assertEqual(cur.fetchall(), [(1, False, False, "vang"), (target, True, True, "co_mat")])
             cur.execute("SELECT diem_song FROM NhatKyXacThuc ORDER BY id DESC LIMIT 2")
             self.assertEqual(cur.fetchall(), [(Decimal(".93"),), (Decimal(".24"),)])
+
+    @unittest.skipUnless(os.getenv("FACEID_QA_PORT"), "Requires isolated local PostgreSQL with vector")
+    def test_revoked_during_inference(self):
+        conn = self.prepare_classes()
+        self.client.headers["Authorization"] = "Bearer 1"
+        base = API + "/ca-hoc/1/dot-diem-danh/dau_gio"
+        self.client.post(base + "/mo").raise_for_status()
+
+        def revoke(*args, **kwargs):
+            with conn, conn.cursor() as cur:
+                cur.execute("DELETE FROM PhanCongGiangVien WHERE lop_id=1")
+            return [dict(vector=[1.] * 512, bbox=[0, 0, 50, 50])]
+
+        with patch("main.ai_core_client.process_frame", side_effect=revoke) as ai:
+            response = self.client.post(API + "/diem-danh", json=dict(ca_hoc_id=1, frame_base64="qa"))
+            self.assertEqual(response.status_code, 403)
+            ai.assert_called_once()
+        self.assertEqual(self.client.post(base + "/xac-nhan").status_code, 403)
+        with conn, conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM HangChoDiemDanh")
+            self.assertEqual(cur.fetchone()[0], 0)
+            cur.execute("SELECT trang_thai FROM DotDiemDanh")
+            self.assertEqual(cur.fetchall(), [("mo",)])
+
+    @unittest.skipUnless(os.getenv("FACEID_QA_PORT"), "Requires isolated local PostgreSQL with vector")
+    def test_shared_round_status(self):
+        self.prepare_classes()
+        base = API + "/ca-hoc/1/dot-diem-danh"
+        self.client.headers["Authorization"] = "Bearer 2"
+        self.assertEqual(self.client.get(base).status_code, 403)
+        self.client.headers["Authorization"] = "Bearer 1"
+        def status():
+            return self.client.get(base).json()
+
+        self.assertEqual(status()["cac_dot"]["dau_gio"]["trang_thai"], "chua_mo")
+        start = base + "/dau_gio/mo"
+        close = base + "/dau_gio/xac-nhan"
+        self.assertEqual(self.client.post(start, params={"mo_luc": ""}).status_code, 200)
+        old = status()["cac_dot"]["dau_gio"]["mo_luc"]
+        self.assertTrue(old)
+        code = dict(ca_hoc_id=1, loai_dot="dau_gio", ma_sv="QA1", mo_luc=old)
+        frame = dict(ca_hoc_id=1, frame_base64="qa")
+        def reopen_during_ai(_):
+            self.client.post(close, params={"mo_luc": old}).raise_for_status()
+            self.client.post(start, params={"mo_luc": old}).raise_for_status()
+            return [dict(vector=[1.] * 512, bbox=[0, 0, 50, 50])]
+
+        with patch("main.ai_core_client.process_frame", side_effect=reopen_during_ai) as ai:
+            self.assertEqual(self.client.post(API + "/diem-danh", json=frame).status_code, 409)
+            self.assertEqual(self.client.post(API + "/diem-danh", json=dict(frame, mo_luc=old)).status_code, 409)
+            self.assertEqual(ai.call_count, 1)
+        self.assertEqual(self.client.post(close, params={"mo_luc": old}).status_code, 409)
+        manual = API + "/diem-danh/ma-sv"
+        self.assertEqual(self.client.post(manual, json=code).status_code, 409)
+        current = status()["cac_dot"]["dau_gio"]
+        self.assertEqual(current["so_cho"], 0)
+        code["mo_luc"] = current["mo_luc"]
+        self.client.post(manual, json=code).raise_for_status()
+        self.assertEqual(status()["cac_dot"]["dau_gio"]["so_cho"], 1)
+        self.client.post(close, params={"mo_luc": current["mo_luc"]}).raise_for_status()
+        self.assertEqual(status()["cac_dot"]["dau_gio"]["so_cho"], 0)
+        self.assertFalse(status()["da_chot"])
+        self.assertEqual(self.client.post(start, params={"mo_luc": old}).status_code, 409)
+        self.client.post(base + "/cuoi_gio/mo").raise_for_status()
+        self.client.post(base + "/cuoi_gio/xac-nhan").raise_for_status()
+        self.assertTrue(status()["da_chot"])
 
     @unittest.skipUnless(os.getenv("FACEID_QA_PORT"), "Requires isolated local PostgreSQL with vector")
     def test_two_classes(self):

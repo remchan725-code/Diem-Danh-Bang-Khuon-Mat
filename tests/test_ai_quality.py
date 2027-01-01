@@ -1,5 +1,7 @@
 import base64
+import asyncio
 import sys
+from threading import BoundedSemaphore, Event
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,6 +29,43 @@ class QualityTests(unittest.TestCase):
             p = patch.object(core, name, value)
             p.start()
             self.addCleanup(p.stop)
+
+    def test_shared_capacity_cancel_and_recovery(self):
+        entered, release = Event(), Event()
+
+        def blocked(_):
+            entered.set()
+            return release.wait(5)
+
+        async def check():
+            task = asyncio.create_task(core._infer(blocked, None))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 3))
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                for path, payload in [
+                    ("process-frame", {"json": {"image_base64": "AAAA"}}),
+                    ("register-face", {"files": {"file": ("test.jpg", b"test")}}),
+                ]:
+                    response = self.client.post("/api/v1/" + path, **payload)
+                    self.assertEqual(response.status_code, 503)
+                    self.assertEqual(response.headers["Retry-After"], "1")
+                    with patch.object(ai_core_client.httpx, "post", return_value=response):
+                        with self.assertRaises(ai_core_client.InferenceBusy):
+                            ai_core_client.process_frame("AAAA")
+                        with self.assertRaises(ai_core_client.InferenceBusy):
+                            ai_core_client.register_face(b"test")
+            finally:
+                release.set()
+                # Drain the same worker before testing admission again.
+                await asyncio.wrap_future(core._worker.submit(lambda: None))
+            with self.assertRaises(ZeroDivisionError):
+                await core._infer(lambda x: 1/x, 0)
+            self.assertEqual(await core._infer(abs, -1), 1)
+
+        with patch.object(core, "_slots", BoundedSemaphore(1)):
+            asyncio.run(check())
 
     def test_registration(self):
         with patch.object(core, "app_ai") as model:

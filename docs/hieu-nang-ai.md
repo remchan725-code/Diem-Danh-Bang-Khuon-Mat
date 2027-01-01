@@ -85,4 +85,4 @@ Hai lần chạy riêng sau bài tải dài, mỗi lần tối thiểu 60 giây,
 
 Cả hai lần đều có 5/16 khung nhiễu dưới ngưỡng PAD và 11 mẫu vào hàng chờ. CPU ghi nhận 104 lượt bị từ chối và 213 lượt trùng. GPU ghi nhận 427 lượt bị từ chối và 926 lượt trùng. Không có lỗi HTTP hay sai lệch khi chốt. Kết quả này chỉ giúp kiểm tra luồng xử lý.
 
-Với 8 máy, thông lượng GPU cao gấp 4,35 lần CPU. Nên ưu tiên DirectML trên máy thử này. Bước tiếp theo là chạy tải kết hợp GPU ít nhất 15 phút với 8 rồi 16 máy, sau đó đo thêm qua mạng thực. Chưa có số đo để cam kết công suất cho camera thật hoặc cho các máy chủ khác.
+Với 8 máy, thông lượng GPU cao gấp 4,35 lần CPU. Xem [Mục 11.1 – Thử tải GPU kéo dài](thu-tai-gpu.md) để biết giới hạn nhiệt và kết quả khi nhiều máy gửi cùng lúc.

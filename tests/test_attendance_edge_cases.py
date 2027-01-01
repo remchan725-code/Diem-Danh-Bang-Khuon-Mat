@@ -45,7 +45,7 @@ class _FakeAttendanceCursor:
         elif "from nguoidunghethong" in normalized and "phanconggiangvien" in normalized:
             self._next_fetchone = (1,)
         elif "from dotdiemdanh" in normalized:
-            self._next_fetchone = (10,)
+            self._next_fetchone = (10, None)
         elif "s.vector_khuon_mat" in normalized:
             self._next_fetchall = list(self.match_rows)
         elif "from hangchodiemdanh" in normalized:
@@ -182,8 +182,9 @@ class AttendanceEdgeCaseTests(unittest.TestCase):
                                 {idx: (sid, name, distance) for idx, sid, name, distance in rows}))
         self.client = TestClient(main.app)
         self.addCleanup(self.client.close)
+        self.enterContext(patch.object(Teacher, "check_session"))
         main.app.dependency_overrides[current_teacher] = lambda: Teacher(
-            "00000000-0000-0000-0000-000000000001", (1,)
+            "00000000-0000-0000-0000-000000000001", (1,), session="qa"
         )
         self.addCleanup(main.app.dependency_overrides.clear)
 

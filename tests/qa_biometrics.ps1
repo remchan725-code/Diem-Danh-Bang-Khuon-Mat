@@ -1,6 +1,11 @@
-param([switch]$AttendanceLoad, [ValidateRange(0,3600)][int]$SoakSeconds=0,
+param([switch]$AttendanceLoad, [switch]$GpuStress, [ValidateRange(0,3600)][int]$SoakSeconds=0,
+      [switch]$NetworkSync,
+      [ValidateRange(1,16)][int]$Rate=4,
       [ValidateSet('mock','cpu','dml','cuda')][string]$AiDevice='mock')
 $ErrorActionPreference="Stop"
+if($GpuStress -and ($AiDevice -notin @('dml','cuda') -or !$SoakSeconds)){
+ throw 'Use -GpuStress with -AiDevice dml or cuda and -SoakSeconds'
+}
 if($AiDevice -ne 'mock' -and !$SoakSeconds){throw 'Specify -SoakSeconds with -AiDevice'}
 $originalPoolSize=$env:FACE_SCAN_POOL_SIZE
 $env:FACE_SCAN_POOL_SIZE='0'
@@ -45,8 +50,14 @@ ROLLBACK;
  if($LASTEXITCODE -ne 0){throw 'Test failed'}
  .venv/Scripts/python.exe -m unittest discover -s tests -p test_teacher_auth.py
  if($LASTEXITCODE -ne 0){throw 'Attendance test failed'}
+ if($NetworkSync){
+   .venv/Scripts/python.exe tests/qa_network_sync.py
+   if($LASTEXITCODE -ne 0){throw 'Network sync test failed'}
+ }
  if($AttendanceLoad -or $SoakSeconds){
-   .venv/Scripts/python.exe tests/qa_attendance_load.py --seconds $SoakSeconds --ai-device $AiDevice
+   $extraArgs = @()
+   if($GpuStress){$extraArgs += @('--gpu-stress','--rate',$Rate)}
+   .venv/Scripts/python.exe tests/qa_attendance_load.py --seconds $SoakSeconds --ai-device $AiDevice @extraArgs
    if($LASTEXITCODE -ne 0){throw 'Attendance load test failed'}
  }
 }finally{

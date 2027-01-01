@@ -17,7 +17,7 @@ import ai_core_client
 from biometrics import KeyRing, nearest
 from fastapi import Depends
 from fastapi.responses import JSONResponse
-from teacher_auth import _verify_supabase_uid
+from teacher_auth import Reviewer, current_reviewer
 from db import close_scan_pool, get_connection, scan_connection
 from teacher_auth import AdminDep, StudentDep, TeacherDep
 from liveness import HeadChallenge, pad_threshold, passes_pad
@@ -31,6 +31,11 @@ async def lifespan(app):
 
 
 app = FastAPI(title="He thong diem danh - Backend API", lifespan=lifespan)
+
+
+@app.exception_handler(ai_core_client.InferenceBusy)
+async def inference_busy(request, exc):
+    return JSONResponse({"detail": str(exc)}, status_code=503, headers={"Retry-After": "1"})
 
 _default_origins = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:4173,http://127.0.0.1:4173"
 _raw_origins = os.getenv("CORS_ALLOWED_ORIGINS", _default_origins)
@@ -46,7 +51,7 @@ app.add_middleware(
     allow_origin_regex=os.getenv("CORS_ALLOW_ORIGIN_REGEX") or None,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-FaceID-Platform"],
 )
  
  
@@ -74,6 +79,7 @@ ANH_XA_KET_QUA = {
     "cho_xac_nhan": "khong_xac_dinh",
 }
 class DiemDanhRequest(BaseModel):
+    mo_luc: str | None = None
     ca_hoc_id: int
     frame_base64: str
     device_id: str | None = Field(default=None, min_length=1, max_length=128)
@@ -236,8 +242,9 @@ async def tao_template_tu_anh(anh: list[UploadFile]) -> tuple[np.ndarray, bytes,
 
 
 @app.get("/api/v1/yeu-cau-khuon-mat")
-def review_photo(review: int, uid: str = Depends(_verify_supabase_uid)):
+def review_photo(review: int, reviewer: Reviewer = Depends(current_reviewer)):
     with closing(get_connection()) as conn, conn, conn.cursor() as cur:
+        reviewer.check_session(cur)
         cur.execute("""
             SELECT r.sinh_vien_id,r.anh_xem_truoc_base64,r.vector_khuon_mat_tam
             FROM YeuCauDangKyKhuonMat r JOIN NguoiDungHeThong u ON u.user_id=%s
@@ -246,7 +253,7 @@ def review_photo(review: int, uid: str = Depends(_verify_supabase_uid)):
                 SELECT FROM PhanCongGiangVien p JOIN LopHoc_SinhVien ls USING(lop_id)
                 WHERE p.giang_vien_id=u.user_id AND ls.sinh_vien_id=r.sinh_vien_id)))
             FOR SHARE OF r
-        """, (uid, review))
+        """, (reviewer.uid, review))
         row = cur.fetchone()
         if not row:
             raise HTTPException(403, "Không thể xem yêu cầu")
@@ -256,7 +263,7 @@ def review_photo(review: int, uid: str = Depends(_verify_supabase_uid)):
             image = ring.read_preview(row[1], row[0], row[2])
         except ValueError:
             raise HTTPException(503, "Không thể mở ảnh đối chiếu") from None
-        _ghi_nhat_ky_quan_tri(cur, uid, "XEM_ANH_DOI_CHIEU", "YeuCauDangKyKhuonMat", str(review))
+        _ghi_nhat_ky_quan_tri(cur, reviewer.uid, "XEM_ANH_DOI_CHIEU", "YeuCauDangKyKhuonMat", str(review))
         return JSONResponse({"image": image}, headers={"Cache-Control": "private, no-store"})
 
 
@@ -331,6 +338,7 @@ def tra_cuu_lop_va_ca_theo_ma_sv(ma_sv: str, teacher: TeacherDep):
     conn = get_connection()
     try:
         cur = conn.cursor()
+        teacher.check_session(cur)
         cur.execute(
             """
             SELECT id, ma_sv, ho_ten, lop_id, khoa,
@@ -517,6 +525,7 @@ def ghi_audit_log(cur, ca_hoc_id, sinh_vien_id, ket_qua_goc, khoang_cach, ly_do=
          diem, diem_song, MODEL_VERSION, str(uuid.uuid4())),
     )
 class DiemDanhMaSVRequest(BaseModel):
+    mo_luc: str | None = None
     ca_hoc_id: int
     loai_dot: Literal["dau_gio", "cuoi_gio"]
     ma_sv: str
@@ -532,14 +541,15 @@ def diem_danh_ma_sv(payload: DiemDanhMaSVRequest, teacher: TeacherDep):
         with conn, conn.cursor() as cur:
             teacher.require_session(cur, payload.ca_hoc_id)
             cur.execute(
-                """SELECT d.id, c.lop_id FROM DotDiemDanh d
+                """SELECT d.id, c.lop_id, d.mo_luc FROM DotDiemDanh d
                    JOIN CaHoc c ON c.id = d.ca_hoc_id
                    WHERE d.ca_hoc_id = %s AND d.loai = %s AND d.trang_thai = 'mo'
                    FOR SHARE OF d""", (payload.ca_hoc_id, payload.loai_dot))
             dot = cur.fetchone()
             if not dot:
                 raise HTTPException(409, "Lượt điểm danh chưa mở hoặc đã đóng")
-            dot_id, lop_id = dot
+            dot_id, lop_id, opened = dot
+            _kiem_tra_luot(payload.mo_luc, opened)
             cur.execute(
                 """SELECT s.id, s.ho_ten FROM SinhVien s WHERE upper(s.ma_sv) = upper(%s)
                    AND (s.lop_id = %s OR EXISTS (SELECT 1 FROM LopHoc_SinhVien ls
@@ -560,16 +570,36 @@ def diem_danh_ma_sv(payload: DiemDanhMaSVRequest, teacher: TeacherDep):
         conn.close()
 
 
+def _kiem_tra_luot(expected, opened):
+    version = opened.isoformat() if opened else None
+    if expected is not None and expected != version:
+        raise HTTPException(409, "Lượt điểm danh đã thay đổi. Hãy kiểm tra lại trước khi tiếp tục.")
+    return version
+
+
+def _luot_dang_mo(cur, payload):
+    cur.execute(
+        "SELECT id, mo_luc FROM DotDiemDanh WHERE ca_hoc_id = %s AND loai = %s AND trang_thai = 'mo' FOR SHARE",
+        (payload.ca_hoc_id, payload.loai_dot),
+    )
+    dot = cur.fetchone()
+    if not dot:
+        raise HTTPException(409, "Lượt điểm danh chưa mở hoặc đã đóng")
+    return dot[0], _kiem_tra_luot(payload.mo_luc, dot[1])
+
+
 @app.post("/api/v1/diem-danh")
 def diem_danh(payload: DiemDanhRequest, teacher: TeacherDep):
     # Từ chối trước khi gửi ảnh và kiểm tra lại nếu ca đổi lớp trong lúc AI chạy.
     try:
         with scan_connection(get_connection) as check, check.cursor() as cur:
             teacher.require_session(cur, payload.ca_hoc_id)
+            # Pin even legacy requests to the opening seen before inference.
+            _, payload.mo_luc = _luot_dang_mo(cur, payload)
     except psycopg2.OperationalError:
         raise HTTPException(503, "Database khong san sang") from None
     # A client session separates concurrent cameras, never grants permission.
-    challenge_key = (teacher.uid, payload.ca_hoc_id, payload.loai_dot, payload.device_id)
+    challenge_key = (teacher.uid, payload.ca_hoc_id, payload.loai_dot, payload.device_id, teacher.session)
     keep_challenge = False
     try:
         result = _scan_frame(payload, teacher, challenge_key)
@@ -595,6 +625,8 @@ def _scan_frame(payload, teacher, challenge_key):
     except ValueError:
         # AI trả về lỗi dữ liệu ảnh (base64 hỏng, format sai)
         raise HTTPException(status_code=400, detail="Ảnh không hợp lệ") from None
+    except ai_core_client.InferenceBusy:
+        raise
     except RuntimeError:
         # AI model chưa load, GPU lỗi, timeout...
         raise HTTPException(status_code=503, detail="AI service lỗi") from None
@@ -615,14 +647,7 @@ def _record_faces(conn, payload, teacher, challenge_key, faces):
         cur = conn.cursor()
         teacher.require_session(cur, payload.ca_hoc_id)
 
-        cur.execute(
-            "SELECT id FROM DotDiemDanh WHERE ca_hoc_id = %s AND loai = %s AND trang_thai = 'mo' FOR SHARE",
-            (payload.ca_hoc_id, payload.loai_dot),
-        )
-        dot_row = cur.fetchone()
-        if dot_row is None:
-            raise HTTPException(409, f"Đợt điểm danh {payload.loai_dot} chưa được giảng viên mở")
-        dot_diem_danh_id = dot_row[0]
+        dot_diem_danh_id, opened = _luot_dang_mo(cur, payload)
 
         if head_challenge and len(faces) != 1:
             return {"so_mat_thay": len(faces), "ket_qua": [
@@ -715,7 +740,7 @@ def _record_faces(conn, payload, teacher, challenge_key, faces):
                                     "khoang_cach": round(float(khoang_cach), 4), "bbox": face["bbox"]})
                     continue
                 frame = base64.b64decode(payload.frame_base64.split(",")[-1])
-                prompt = head_challenge.check(challenge_key, (dot_diem_danh_id, sinh_vien_id),
+                prompt = head_challenge.check(challenge_key, (dot_diem_danh_id, opened, sinh_vien_id),
                                               face.get("nose_offset"), hashlib.sha256(frame).digest())
                 if prompt:
                     ket_qua.append({"nhan_dien": False, "ket_qua": "kiem_tra_song",
@@ -777,14 +802,100 @@ def _record_faces(conn, payload, teacher, challenge_key, faces):
     return {"so_mat_thay": len(faces), "ket_qua": ket_qua}
 
 
+def _reconcile_sessions(cur, uid):
+    cur.execute("SELECT faceid_security.reconcile(%s)", (uid,))
+
+
+@app.get("/api/v1/phien")
+def danh_sach_phien(teacher: TeacherDep):
+    with closing(get_connection()) as conn, conn, conn.cursor() as cur:
+        teacher.check_session(cur)
+        _reconcile_sessions(cur, teacher.uid)
+        cur.execute("""SELECT id, platform, started_at, last_seen, id=%s,
+                              last_seen >= now() - interval '2 minutes', last_seen <= now() - interval '24 hours'
+                       FROM PhienGiangVien WHERE user_id=%s AND ended_at IS NULL
+                       ORDER BY 5 DESC, last_seen DESC""", (teacher.session, teacher.uid))
+        sessions = [dict(id=str(row[0]), platform=row[1], started=row[2], seen=row[3],
+                         current=row[4], recent=row[5], idle=row[6]) for row in cur.fetchall()]
+        cur.execute("""SELECT id, platform, started_at AS at, 'login', NULL::uuid
+                       FROM PhienGiangVien WHERE user_id=%s
+                       UNION ALL
+                       SELECT id, platform, ended_at,
+                              COALESCE(system_reason, CASE WHEN id=ended_by THEN 'logout' ELSE 'revoke' END),
+                              CASE WHEN system_reason IS NULL THEN ended_by END
+                       FROM PhienGiangVien WHERE user_id=%s AND ended_at IS NOT NULL
+                       ORDER BY at DESC LIMIT 30""", (teacher.uid, teacher.uid))
+        events = [dict(id=str(row[0]), platform=row[1], at=row[2], action=row[3], actor=row[4])
+                  for row in cur.fetchall()]
+        return {"sessions": sessions, "events": events}
+
+
+def _close_teacher_session(teacher, target):
+    with closing(get_connection()) as conn, conn, conn.cursor() as cur:
+        # Lock in a fixed order even if both devices try to revoke each other.
+        cur.execute("""SELECT id FROM PhienGiangVien WHERE user_id=%s AND id IN (%s,%s)
+                       AND ended_at IS NULL ORDER BY id FOR UPDATE""",
+                    (teacher.uid, teacher.session, target))
+        active = {str(row[0]) for row in cur.fetchall()}
+        if teacher.session not in active:
+            raise HTTPException(401, "Phiên điểm danh đã kết thúc")
+        if target not in active:
+            raise HTTPException(404, "Không tìm thấy phiên đang hoạt động")
+        cur.execute("UPDATE PhienGiangVien SET ended_at=now(), ended_by=%s WHERE id=%s",
+                    (teacher.session, target))
+        return {"closed": True}
+
+
+@app.post("/api/v1/phien/dang-xuat")
+def dang_xuat_phien(teacher: TeacherDep):
+    return _close_teacher_session(teacher, teacher.session)
+
+
+@app.post("/api/v1/phien/{session_id}/thu-hoi")
+def thu_hoi_phien(session_id: uuid.UUID, teacher: TeacherDep):
+    if str(session_id) == teacher.session:
+        raise HTTPException(409, "Hãy dùng nút Đăng xuất trên thiết bị này")
+    return _close_teacher_session(teacher, str(session_id))
+
+
+@app.get("/api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh")
+def lay_trang_thai_ca(ca_hoc_id: int, teacher: TeacherDep):
+    with closing(get_connection()) as conn, conn.cursor() as cur:
+        teacher.require_session(cur, ca_hoc_id)
+        cur.execute("""
+            SELECT d.loai, d.trang_thai, d.mo_luc, d.dong_luc,
+                   (SELECT count(*) FROM HangChoDiemDanh h
+                    WHERE h.dot_diem_danh_id = d.id AND h.trang_thai = 'cho_xac_nhan')
+            FROM DotDiemDanh d WHERE d.ca_hoc_id = %s
+        """, (ca_hoc_id,))
+        rounds = {key: dict(trang_thai="chua_mo", mo_luc=None, so_cho=0)
+                  for key in ("dau_gio", "cuoi_gio")}
+        closed = 0
+        for key, state, opened, ended, count in cur.fetchall():
+            rounds[key] = dict(trang_thai=state, mo_luc=opened.isoformat() if opened else None,
+                               so_cho=count)
+            if state == "dong" and ended is not None:
+                closed += 1
+        return {"ca_hoc_id": ca_hoc_id, "da_chot": closed == 2, "cac_dot": rounds}
+
+
 @app.post("/api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh/{loai}/mo")
-def mo_dot_diem_danh(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"], teacher: TeacherDep):
+def mo_dot_diem_danh(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"], teacher: TeacherDep,
+                    mo_luc: str | None = None):
     conn = get_connection()
     try:
         cur = conn.cursor()
         teacher.require_session(cur, ca_hoc_id, exclusive=True)
         if da_chot_ca(cur, ca_hoc_id):
             raise HTTPException(409, "Ca học đã chốt đủ hai lượt, không thể mở lại")
+        if mo_luc is not None:
+            # Empty string denotes a device that has never seen this round open.
+            cur.execute("SELECT mo_luc FROM DotDiemDanh WHERE ca_hoc_id = %s AND loai = %s",
+                        (ca_hoc_id, loai))
+            previous = cur.fetchone()
+            opened = previous[0] if previous else None
+            if (opened.isoformat() if opened else "") != mo_luc:
+                raise HTTPException(409, "Lượt đã thay đổi trên thiết bị khác. Hãy kiểm tra lại.")
         cur.execute(
             """INSERT INTO DotDiemDanh (ca_hoc_id, loai, trang_thai, mo_luc, giang_vien_id)
                VALUES (%s, %s, 'mo', CURRENT_TIMESTAMP, %s)
@@ -829,19 +940,21 @@ def lay_hang_cho(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"], teacher: 
 
 
 @app.post("/api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh/{loai}/xac-nhan")
-def xac_nhan_dot_diem_danh(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"], teacher: TeacherDep):
+def xac_nhan_dot_diem_danh(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"], teacher: TeacherDep,
+                          mo_luc: str | None = None):
     conn = get_connection()
     try:
         cur = conn.cursor()
         # Serialize both rounds so concurrent confirmations cannot miss finalization.
         lop_id = teacher.require_session(cur, ca_hoc_id, exclusive=True)
         cur.execute(
-            "SELECT id FROM DotDiemDanh WHERE ca_hoc_id = %s AND loai = %s AND trang_thai = 'mo' FOR UPDATE",
+            "SELECT id, mo_luc FROM DotDiemDanh WHERE ca_hoc_id = %s AND loai = %s AND trang_thai = 'mo' FOR UPDATE",
             (ca_hoc_id, loai),
         )
         dot = cur.fetchone()
         if dot is None:
             raise HTTPException(409, "Đợt điểm danh chưa mở hoặc đã đóng")
+        _kiem_tra_luot(mo_luc, dot[1])
         dot_id = dot[0]
         cur.execute(
             """UPDATE HangChoDiemDanh SET trang_thai = 'chap_nhan', quyet_dinh_luc = CURRENT_TIMESTAMP
@@ -888,6 +1001,7 @@ def danh_sach_lop_hoc(teacher: TeacherDep):
     conn = get_connection()
     try:
         cur = conn.cursor()
+        teacher.check_session(cur)
         cur.execute("SELECT id, ten_lop FROM LopHoc WHERE id = ANY(%s) ORDER BY ten_lop", (list(teacher.classes),))
         return [{"id": r[0], "ten_lop": r[1]} for r in cur.fetchall()]
     finally:
@@ -899,17 +1013,20 @@ def danh_sach_ca_hoc(lop_id: int, teacher: TeacherDep):
     conn = get_connection()
     try:
         cur = conn.cursor()
+        teacher.check_session(cur)
         cur.execute(
             """
-            SELECT id, ngay, gio_bat_dau, gio_ket_thuc
-            FROM CaHoc WHERE lop_id = %s
+            SELECT c.id, c.ngay, c.gio_bat_dau, c.gio_ket_thuc,
+                   ARRAY(SELECT d.loai FROM DotDiemDanh d
+                         WHERE d.ca_hoc_id = c.id AND d.trang_thai = 'mo' ORDER BY d.loai DESC)
+            FROM CaHoc c WHERE c.lop_id = %s
             ORDER BY ngay DESC, gio_bat_dau DESC
             """,
             (lop_id,),
         )
         return [
             {"id": r[0], "ngay": str(r[1]), "gio_bat_dau": str(r[2]),
-             "gio_ket_thuc": str(r[3]) if r[3] else None}
+             "gio_ket_thuc": str(r[3]) if r[3] else None, "luot_dang_mo": r[4]}
             for r in cur.fetchall()
         ]
     finally:
@@ -927,6 +1044,7 @@ def chuyen_can(lop_id: int, teacher: TeacherDep):
     conn = get_connection()
     try:
         with conn.cursor() as cur:
+            teacher.check_session(cur)
             cur.execute(
                 """WITH ca_da_chot AS (
                        SELECT c.id FROM CaHoc c JOIN DotDiemDanh d ON d.ca_hoc_id = c.id

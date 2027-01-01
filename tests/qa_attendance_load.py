@@ -1,11 +1,14 @@
 """Synthetic in-process API load. Only run via qa_biometrics.ps1 -AttendanceLoad."""
 import base64
 import argparse
+import csv
+import subprocess
+from datetime import datetime
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import os
 import sys
-from threading import Barrier
+from threading import Barrier, Event
 from time import perf_counter, sleep
 import unittest
 from unittest.mock import patch
@@ -13,6 +16,52 @@ from unittest.mock import patch
 import numpy as np
 import test_teacher_auth as fixture
 from main import HeadChallenge, KeyRing, MODEL_VERSION
+
+
+def gpu_status():
+    raw = subprocess.check_output([
+        "nvidia-smi", "--id=0", "--format=csv,noheader,nounits",
+        "--query-gpu=temperature.gpu,memory.used,utilization.gpu,fan.speed,clocks.current.graphics",
+    ], text=True, timeout=2)
+    temp, memory, usage, fan, clock = raw.strip().split(",")
+    return int(temp), int(memory), int(usage), fan.strip(), clock.strip()
+
+
+def check_temperature(temp):
+    if temp >= 78:
+        raise RuntimeError(f"GPU QA stopped at {temp} C (test limit 78 C)")
+
+
+def paced_rate(limit, temperature):
+    check_temperature(temperature)
+    if temperature >= 76:
+        return min(0.5, limit)
+    if temperature >= 74:
+        return min(1, limit)
+    if temperature >= 72:
+        return min(2, limit)
+    return limit
+
+
+def gpu_samples(stop, process, started, stage, limit, set_rate):
+    name = datetime.now().strftime("gpu-%Y%m%d-%H%M%S.csv")
+    with (fixture.ROOT / "face-lab" / name).open("x", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["seconds", "devices", "temp_c", "vram_mib", "gpu_pct", "rss_mib", "ram_pct",
+                         "fan_pct", "clock_mhz", "rate_limit"])
+        print("Telemetry:", name, flush=True)
+        import psutil
+        while not stop.is_set():
+            t, n = perf_counter()-started, stage()
+            temp, memory, usage, fan, clock = gpu_status()
+            rate = paced_rate(limit, temp) if temp < 78 else 0
+            set_rate(rate)
+            writer.writerow([round(t, 2), n, temp, memory, usage,
+                             round(process.memory_info().rss/2**20, 1), psutil.virtual_memory().percent,
+                             fan, clock, rate])
+            stream.flush()
+            check_temperature(temp)
+            stop.wait(1)
 
 
 class AttendanceLoad(fixture.TeacherTests):
@@ -27,7 +76,10 @@ class AttendanceLoad(fixture.TeacherTests):
         self.vectors = np.random.default_rng(123).normal(size=(100, 512)).astype("float32")
         self.frames = []
         self.rejections = []
-        if self.ai_device == "mock":
+        if self._testMethodName == "test_overload":
+            self.frames = [base64.b64encode(bytes([i, 0, 0])).decode() for i in range(2)]
+            self.rejections = [False, False]
+        elif self.ai_device == "mock":
             self.enterContext(patch("main.ai_core_client.process_frame", new=self.detect))
         else:
             self.prepare_ai()
@@ -47,6 +99,8 @@ class AttendanceLoad(fixture.TeacherTests):
         sys.path.insert(0, str(fixture.ROOT / "tools"))
         import benchmark_ai_core as bench
         from main import ai_core_client
+        if self.gpu_stress:
+            check_temperature(gpu_status()[0])
         bench.check_models()
         core = bench.core
         self.enterContext(patch.dict(os.environ, FACE_DEVICE=self.ai_device,
@@ -64,6 +118,8 @@ class AttendanceLoad(fixture.TeacherTests):
 
         self.enterContext(patch.object(ai_core_client.httpx, "post", local_post))
         for i, frame in enumerate(bench.synthetic_frames(16)):
+            if self.gpu_stress and i in (0, 8):
+                check_temperature(gpu_status()[0])
             face, = ai_core_client.process_frame(frame.image_base64, check_passive=True)
             self.vectors[i] = face["vector"]
             self.frames.append(frame.image_base64)
@@ -87,7 +143,7 @@ class AttendanceLoad(fixture.TeacherTests):
         self.assertEqual(response.status_code, 200, response.text)
         self.dot = response.json()["id"]
 
-    def batch(self, pool, jobs):
+    def batch(self, pool, jobs, *, allow_busy=False):
         gate = Barrier(len(jobs), timeout=15)
 
         def scan(job):
@@ -99,6 +155,9 @@ class AttendanceLoad(fixture.TeacherTests):
             start = perf_counter()
             response = self.client.post("/api/v1/diem-danh", json=payload)
             elapsed = perf_counter() - start
+            if allow_busy and response.status_code == 503:
+                self.assertEqual(response.headers.get("Retry-After"), "1")
+                return "busy", elapsed
             self.assertEqual(response.status_code, 200, response.text)
             row, = response.json()["ket_qua"]
             if reject:
@@ -159,13 +218,28 @@ class AttendanceLoad(fixture.TeacherTests):
         self.open_round(1)
         accepted = set()
         counts = Counter()
+        levels = (4, 8) if self.frames and not self.gpu_stress else (8, 16)
         started = perf_counter()
-        for n in ((4, 8) if self.frames else (8, 16)):
+        if self.gpu_stress:
+            n = levels[0]
+            stop = Event()
+            monitor = self.enterContext(ThreadPoolExecutor(1))
+            self.devices = n
+            self.current_rate = paced_rate(self.rate, gpu_status()[0])
+            sample = monitor.submit(gpu_samples, stop, process, started, lambda: self.devices,
+                                    self.rate, lambda rate: setattr(self, "current_rate", rate))
+            self.addCleanup(stop.set)
+        for n in levels:
+            if self.gpu_stress:
+                self.devices = n
             with ThreadPoolExecutor(n) as pool:
                 start = last = perf_counter()
                 times = []
                 done = 0
                 while perf_counter() - start < self.seconds / 2:
+                    batch_start = perf_counter()
+                    if self.gpu_stress and sample.done():
+                        sample.result()
                     offset = counts.total()
                     if self.frames:
                         indices = [(offset+i) % len(self.frames) for i in range(n)]
@@ -185,6 +259,19 @@ class AttendanceLoad(fixture.TeacherTests):
                     # Do not retain one mock call record per request for the entire run.
                     for mock in (self.auth, self.db, self.role_db):
                         mock.reset_mock()
+                    if self.gpu_stress:
+                        # Keep the combined rate fixed as device count changes.
+                        while True:
+                            if sample.done():
+                                sample.result()
+                            rate = self.current_rate
+                            if rate == 0:
+                                sample.result()
+                            deadline = min(start+self.seconds/2, batch_start+n/rate)
+                            delay = deadline-perf_counter()
+                            if delay <= 0:
+                                break
+                            sleep(min(.2, delay))
                     now = perf_counter()
                     if now - last >= 60 or now - start >= self.seconds / 2:
                         print(f"t={now-started:.1f}s n={n} scans={len(times)} "
@@ -193,6 +280,9 @@ class AttendanceLoad(fixture.TeacherTests):
                               f"p95={np.percentile(times,95):.1f} max={max(times):.1f} ms "
                               f"rss={process.memory_info().rss/2**20:.1f} MiB", flush=True)
                         done, last = len(times), now
+        if self.gpu_stress:
+            stop.set()
+            sample.result()
         self.check_queue(accepted)
         self.assertEqual(self.client.post(self.path + "/xac-nhan").status_code, 200)
         with self.conn, self.conn.cursor() as cur:
@@ -203,6 +293,79 @@ class AttendanceLoad(fixture.TeacherTests):
                         "FROM NhatKyXacThuc WHERE ca_hoc_id=%s", (self.ca,))
             self.assertEqual(cur.fetchone(), (counts.total(), counts['khong_dat_pad']))
         print(counts, flush=True)
+
+    def test_overload(self):
+        """Loopback HTTP burst with simulated inference, followed by an ordinary scan."""
+        import db
+        import httpx
+        import secrets
+        import socket
+        import uvicorn
+        from ai_service import insightface_run as core
+        from main import ai_core_client
+        from fastapi.responses import Response
+        from threading import BoundedSemaphore
+
+        def slow_frame(payload):
+            sleep(.1)
+            index = base64.b64decode(payload.image_base64)[0]
+            return {"faces": [{"embedding": self.vectors[index].tolist(), "confidence": .99,
+                               "bbox": [0, 0, 90, 90], "pad_real": .9}]}
+
+        self.enterContext(patch.object(core, "_process_frame", slow_frame))
+        self.enterContext(patch.object(core, "_slots", BoundedSemaphore(16)))
+
+        self.open_round(1)
+        # Do not exhaust the database before reaching the inference queue.
+        connections = db.create_scan_pool(32, **self.scan_config(self.conn))
+        self.addCleanup(connections.closeall)
+        self.enterContext(patch("db._scan_pool", connections))
+        token = secrets.token_hex(24).encode()
+
+        async def private_app(scope, receive, send):
+            if (b"x-qa-token", token) not in scope.get("headers", []):
+                return await Response(status_code=403)(scope, receive, send)
+            await core.app(scope, receive, send)
+
+        sock = self.enterContext(socket.socket())
+        sock.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        server = uvicorn.Server(uvicorn.Config(private_app, lifespan="off", access_log=False,
+                                               log_level="error", ws="none"))
+        with ThreadPoolExecutor(1) as runner:
+            future = runner.submit(server.run, sockets=[sock])
+            try:
+                deadline = perf_counter() + 10
+                while not server.started:
+                    if future.done():
+                        future.result()
+                        self.fail("Local AI did not start")
+                    self.assertLess(perf_counter(), deadline)
+                    sleep(.01)
+                with httpx.Client(trust_env=False, headers={"x-qa-token": token}) as client, \
+                     patch.object(ai_core_client, "AI_CORE_BASE_URL", url), \
+                     patch.object(ai_core_client.httpx, "post", client.post), \
+                     ThreadPoolExecutor(32) as workers:
+                    first, second = [i for i, reject in enumerate(self.rejections) if not reject][:2]
+                    jobs = [(i, first, 0, False) for i in range(32)]
+                    results = self.batch(workers, jobs, allow_busy=True)
+                    codes = Counter(code for code, _ in results)
+                    print("32 concurrent scans:", codes, flush=True)
+                    self.assertGreater(codes["busy"], 0)
+                    self.assertEqual(codes["cho_giang_vien_xac_nhan"], 1)
+                    self.assertEqual(codes["da_vao_hang_cho"], 31-codes["busy"])
+                    self.check_queue([self.ids[first]])
+                    with self.conn, self.conn.cursor() as cur:
+                        cur.execute("SELECT count(*) FROM NhatKyXacThuc WHERE ca_hoc_id=%s", (self.ca,))
+                        self.assertEqual(cur.fetchone()[0], 32-codes["busy"])
+                    sleep(1)
+                    recovered, = self.batch(workers, [(0, second, 0, False)])
+                    self.assertEqual(recovered[0], "cho_giang_vien_xac_nhan")
+                    self.check_queue([self.ids[first], self.ids[second]])
+                    print(f"Recovery: {recovered[1]*1000:.1f} ms", flush=True)
+            finally:
+                server.should_exit = True
+                future.result(timeout=15)
 
     def test_hybrid(self):
         self.open_round(1)
@@ -224,12 +387,20 @@ if __name__ == "__main__":
         raise SystemExit("Use tests/qa_biometrics.ps1 -AttendanceLoad")
     parser = argparse.ArgumentParser()
     parser.add_argument("--seconds", type=int, default=0)
+    parser.add_argument("--gpu-stress", action="store_true")
+    parser.add_argument("--rate", type=int, choices=range(1, 17), default=4)
     parser.add_argument("--ai-device", choices=("mock", "cpu", "dml", "cuda"), default="mock")
     args = parser.parse_args()
+    if args.gpu_stress and (not args.seconds or args.ai_device not in ("cuda", "dml")):
+        parser.error("GPU stress requires a GPU device and duration")
+    AttendanceLoad.gpu_stress = args.gpu_stress
+    AttendanceLoad.rate = args.rate
     if not 0 <= args.seconds <= 3600 or (args.ai_device != "mock" and not args.seconds):
         parser.error("Use 1..3600 seconds for a sustained run")
     AttendanceLoad.seconds = args.seconds
     AttendanceLoad.ai_device = args.ai_device
     names = ["test_soak"] if AttendanceLoad.seconds else ["test_hybrid"] + ["test_load"]*3
+    if args.gpu_stress or not args.seconds:
+        names.append("test_overload")
     suite = unittest.TestSuite(AttendanceLoad(name) for name in names)
     raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())

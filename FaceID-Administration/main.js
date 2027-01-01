@@ -60,6 +60,8 @@ async function startAuth(){
  }
 }
 function login(){
+ const reason=sessionStorage.getItem('faceid-session-message')
+ if(reason){sessionStorage.removeItem('faceid-session-message');notice(reason)}
  main.innerHTML=`<form class="login">${brand}<h1>Đăng nhập</h1><p>Hệ thống điểm danh dành cho sinh viên, giảng viên và quản trị viên.</p><label>Email<input type="email" required autocomplete="username"></label><label>Mật khẩu<input type="password" required autocomplete="current-password"></label><label class="remember"><input id="remember" type="checkbox">Ghi nhớ đăng nhập trên máy cá nhân</label><button class="primary">Đăng nhập</button></form>`
  $('form').insertAdjacentHTML('beforeend','<button type="button" id="recover">Gửi liên kết đặt mật khẩu</button>')
  $('#recover').onclick=async e=>{
@@ -95,11 +97,13 @@ async function refresh(id,home=false){
   $('#logout').onclick=logout
   return
  }
+ if(!demo)await watchSession(notice)
  if(!demo)profile.sessions.sort((a,b)=>b.ngay.localeCompare(a.ngay)||a.gio_bat_dau.localeCompare(b.gio_bat_dau))
  session=profile.sessions.find(s=>s.id===id)??(profile.student?null:profile.sessions[0])
  rows=!home&&session&&!profile.student?await records(session.id):[]
  render(home)
- }catch{
+ }catch(error){
+ if(handleDenial(error))return
  main.innerHTML='<p>Không tải được dữ liệu. Kiểm tra quyền truy cập và cấu hình cơ sở dữ liệu.</p><button>Tải lại</button>'
  $('button').onclick=()=>location.reload()
  }
@@ -113,9 +117,11 @@ import {dashboard} from './dashboard'
 import {reports} from './reports'
 import {faces} from './faces'
 import {audit} from './audit'
+import {security,watchSession,closeSession,handleDenial} from './security'
 import {classroom} from './classroom'
 import {schedule,editSession,locked} from './sessions'
 async function logout(){
+ await closeSession()
  try{await db.auth.signOut({scope:'local'})}finally{clearSession();location.reload()}
 }
 function staffBook(){
@@ -142,6 +148,8 @@ function render(home){
  if(!demo){
   tabs.faces=['Khuôn mặt',faces]
   visible.push('faces')
+  tabs.security=['Bảo mật',security]
+  visible.push('security')
  }
  filter=query=''
  main.innerHTML=`<header>${brand}<span>${demo?'Dữ liệu mẫu':profile.admin?'Quản trị viên':profile.student?'Sinh viên':'Giảng viên'}</span><b>${esc(profile.ho_ten)}</b>

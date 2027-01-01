@@ -1,5 +1,6 @@
 import requests
 import os
+import sys
 from threading import Lock
 from time import monotonic
 from urllib.parse import urlsplit
@@ -12,6 +13,23 @@ _lock = Lock()
 _scan_session = uuid4().hex
 _access = _refresh = None
 _expires = 0
+_platform = {"win32": "Windows", "darwin": "macOS", "linux": "Linux"}.get(sys.platform, "Other")
+
+
+class SessionEnded(RuntimeError):
+    def __init__(self, status):
+        self.session = _scan_session
+        super().__init__("Phiên đã hết hạn. Vui lòng đăng nhập lại." if status == 401 else
+                         "Bạn không còn quyền truy cập. Hãy kiểm tra phân công lớp và đăng nhập lại.")
+
+    def is_current(self):
+        return self.session == _scan_session
+
+
+def _clear_credentials():
+    global _access, _refresh, _expires
+    _access = _refresh = None
+    _expires = 0
 
 
 def _token(grant, payload):
@@ -25,43 +43,122 @@ def _token(grant, payload):
             url + "/auth/v1/token", params={"grant_type": grant},
             headers={"apikey": key}, json=payload, timeout=8, allow_redirects=False,
         )
+        if grant == "refresh_token" and response.status_code in (400, 401, 403):
+            _clear_credentials()
+            raise SessionEnded(401)
+        if response.status_code == 429 or response.status_code >= 500:
+            raise RuntimeError("Dịch vụ xác thực tạm thời không khả dụng")
         if response.status_code != 200:
             raise RuntimeError("Đăng nhập thất bại hoặc phiên đã hết hạn. Vui lòng đăng nhập lại.")
         data = response.json()
+        access, refresh = data["access_token"], data["refresh_token"]
+        if not all(isinstance(value, str) and value for value in (access, refresh)):
+            raise ValueError
         _expires = monotonic() + int(data["expires_in"]) - 60
-        _access, _refresh = data["access_token"], data["refresh_token"]
+        _access, _refresh = access, refresh
     except (requests.RequestException, ValueError, TypeError, KeyError):
         raise RuntimeError("Không thể kết nối dịch vụ xác thực") from None
 
 
 def dang_nhap(email, password):
+    global _scan_session
     with _lock:
+        _scan_session = uuid4().hex
+        _clear_credentials()
         _token("password", {"email": email.strip(), "password": password})
 
 
 def dang_xuat():
     """Xóa phiên trên máy điểm danh khi chuyển người dùng."""
-    global _access, _refresh, _expires
+    global _scan_session
     with _lock:
-        _access = _refresh = None
-        _expires = 0
+        _scan_session = uuid4().hex
+        _clear_credentials()
 
 
-def _api(method, url, **kwargs):
+class RoundConflict(ValueError):
+    """Another request has already changed the selected round."""
+
+
+class RoundOutcomeUnknown(RuntimeError):
+    """A write may have reached the server. Read the current state before retrying."""
+
+
+class ScanBusy(RuntimeError):
+    def __init__(self, seconds):
+        super().__init__("Máy chủ nhận diện đang bận.")
+        self.seconds = seconds
+
+
+def session_key():
+    return _scan_session if _access else None
+
+
+def logout_request():
+    """Capture only this login for the best-effort notification after local sign-out."""
+    target = urlsplit(BASE_URL)
+    if not _access or (target.scheme != "https" and target.hostname not in ("localhost", "127.0.0.1", "::1")):
+        return None
+    headers = {"Authorization": "Bearer " + _access, "X-FaceID-Platform": _platform}
+    def notify():
+        result = requests.post(f"{BASE_URL}/api/v1/phien/dang-xuat", headers=headers,
+                               timeout=5, allow_redirects=False)
+        if result.status_code != 200:
+            raise RuntimeError("Chưa xác nhận đăng xuất trên máy chủ")
+    return notify
+
+
+def devices(key, revoke=None):
+    if revoke:
+        result = _api("POST", f"{BASE_URL}/api/v1/phien/{revoke}/thu-hoi", expected=key, timeout=5)
+        result.raise_for_status()
+    result = _api("GET", f"{BASE_URL}/api/v1/phien", expected=key, timeout=5)
+    result.raise_for_status()
+    return result.json()
+
+
+def _api(method, url, expected=None, **kwargs):
+    round_write = method == "POST" and url.endswith(("/mo", "/xac-nhan"))
     target = urlsplit(BASE_URL)
     if target.scheme != "https" and target.hostname not in ("localhost", "127.0.0.1", "::1"):
         raise ValueError("Backend ngoài máy local phải dùng HTTPS")
     with _lock:
+        if expected is not None and expected != _scan_session:
+            raise RuntimeError("Phiên đăng nhập đã thay đổi")
         if not _access:
-            raise RuntimeError("Cần đăng nhập giảng viên")
+            raise SessionEnded(401)
         if monotonic() >= _expires:
             _token("refresh_token", {"refresh_token": _refresh})
-        headers = {"Authorization": "Bearer " + _access}
-    response = requests.request(method, url, headers=headers, allow_redirects=False, **kwargs)
-    if response.status_code in (401, 403, 503):
-        raise RuntimeError({401: "Phiên hết hạn, vui lòng đăng nhập lại",
-                            403: "Kiểm tra vai trò và phân công lớp",
-                            503: "Dịch vụ tạm thời không khả dụng"}[response.status_code])
+        session, access = _scan_session, _access
+        headers = {"Authorization": "Bearer " + access, "X-FaceID-Platform": _platform}
+    try:
+        response = requests.request(method, url, headers=headers, allow_redirects=False, **kwargs)
+    except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as exc:
+        if round_write:
+            raise RoundOutcomeUnknown() from exc
+        if method == "POST" and url == f"{BASE_URL}/api/v1/diem-danh/ma-sv":
+            raise RuntimeError("Chưa nhận được phản hồi. Hãy kiểm tra mã sinh viên trong hàng chờ trước khi gửi lại.") from exc
+        raise
+    with _lock:
+        if session != _scan_session or not _access:
+            raise RuntimeError("Yêu cầu thuộc phiên đăng nhập cũ")
+        if response.status_code in (401, 403):
+            if response.status_code == 401 and access != _access:
+                raise RuntimeError("Phiên vừa được làm mới. Vui lòng kiểm tra lại trạng thái.")
+            _clear_credentials()
+            raise SessionEnded(response.status_code)
+    if round_write and response.status_code >= 500:
+        raise RoundOutcomeUnknown()
+    if response.status_code == 503 and url == f"{BASE_URL}/api/v1/diem-danh":
+        delay = response.headers.get("Retry-After", "").strip()
+        if delay.isascii() and delay.isdecimal() and len(delay) <= 3:
+            raise ScanBusy(max(1, int(delay)))
+    if response.status_code == 409:
+        if round_write:
+            raise RoundConflict(response.json().get("detail", "Trạng thái lượt đã thay đổi"))
+        raise ValueError(response.json().get("detail", "Trạng thái lượt đã thay đổi"))
+    if response.status_code == 503:
+        raise RuntimeError("Dịch vụ tạm thời không khả dụng")
     return response
 
 
@@ -76,30 +173,37 @@ def lay_danh_sach_ca(lop_id: int) -> list:
     return r.json()
  
  
-def goi_diem_danh(ca_hoc_id: int, frame_base64: str, loai_dot: str = "dau_gio") -> dict:
+def lay_trang_thai_ca(ca_hoc_id: int) -> dict:
+    r = _api("GET", f"{BASE_URL}/api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh", timeout=5)
+    r.raise_for_status()
+    return r.json()
+
+
+def goi_diem_danh(ca_hoc_id: int, frame_base64: str, loai_dot: str = "dau_gio", mo_luc=None) -> dict:
     r = _api("POST",
         f"{BASE_URL}/api/v1/diem-danh",
         json={"ca_hoc_id": ca_hoc_id, "frame_base64": frame_base64, "loai_dot": loai_dot,
-              "device_id": _scan_session},
+              "device_id": _scan_session, "mo_luc": mo_luc},
         timeout=5,
     )
     r.raise_for_status()
     return r.json()
 
 
-def gui_ma_sv(ca_hoc_id: int, loai_dot: str, ma_sv: str) -> dict:
+def gui_ma_sv(ca_hoc_id: int, loai_dot: str, ma_sv: str, mo_luc=None) -> dict:
     r = _api("POST", f"{BASE_URL}/api/v1/diem-danh/ma-sv",
-                      json={"ca_hoc_id": ca_hoc_id, "loai_dot": loai_dot, "ma_sv": ma_sv},
+                      json={"ca_hoc_id": ca_hoc_id, "loai_dot": loai_dot, "ma_sv": ma_sv, "mo_luc": mo_luc},
                       timeout=5)
-    if r.status_code in (404, 409, 422):
+    if r.status_code in (404, 422):
         raise ValueError(r.json().get("detail", "Yêu cầu không hợp lệ"))
     r.raise_for_status()
     return r.json()
 
 
-def mo_dot_diem_danh(ca_hoc_id: int, loai: str) -> dict:
+def mo_dot_diem_danh(ca_hoc_id: int, loai: str, mo_luc=None) -> dict:
     r = _api("POST",
         f"{BASE_URL}/api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh/{loai}/mo",
+        params={"mo_luc": mo_luc},
         timeout=5,
     )
     r.raise_for_status()
@@ -114,9 +218,10 @@ def lay_hang_cho_diem_danh(ca_hoc_id: int, loai: str) -> list:
     return r.json()
 
 
-def xac_nhan_dot_diem_danh(ca_hoc_id: int, loai: str) -> dict:
+def xac_nhan_dot_diem_danh(ca_hoc_id: int, loai: str, mo_luc=None) -> dict:
     r = _api("POST",
         f"{BASE_URL}/api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh/{loai}/xac-nhan",
+        params={"mo_luc": mo_luc},
         timeout=5,
     )
     r.raise_for_status()
@@ -173,6 +278,8 @@ def tai_cache_offline(lop_id: int, ten_lop: str = "") -> dict:
                 ]
             has_vectors = bool(students)
             note = f"Đã tải {len(sessions)} ca học và {len(students)} mẫu khuôn mặt mã hóa vào SQLite."
+    except SessionEnded:
+        raise
     except Exception:
         # Không chặn luồng tải ca học khi endpoint khuôn mặt offline chưa bật trên server.
         pass

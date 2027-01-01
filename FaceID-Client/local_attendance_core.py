@@ -534,6 +534,7 @@ def sync_pending_attendance(
     store: LocalAttendanceStore,
     gui_ma_fn: Callable[[int, str, str], dict],
     ca_hoc_id: str | int | None = None,
+    stop_on: tuple[type[Exception], ...] = (),
 ) -> dict:
     """Đẩy các bản ghi ngoại tuyến đang chờ vào HangChoDiemDanh thông qua endpoint gửi mã SV."""
     pending = store.get_pending_attendance(ca_hoc_id=ca_hoc_id)
@@ -555,6 +556,8 @@ def sync_pending_attendance(
             continue
         try:
             gui_ma_fn(session_int, row["loai_dot"], ma_sv)
+        except stop_on:
+            raise
         except Exception as exc:
             errors.append(f"Ca #{session_int} ({dot_label}) - {ma_sv}: {exc}")
             continue
