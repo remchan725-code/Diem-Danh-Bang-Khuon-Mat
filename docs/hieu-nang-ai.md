@@ -122,8 +122,39 @@ Bảng đặt cạnh nhau cùng một bài đo `tools/benchmark_ai_core.py --ite
   B · CPU i7-9700K  █████████████████████████████████ 330,04 ms
 ```
 
-- **Tóm tắt nhanh:** (1) Tối ưu bỏ 3 mô hình phụ phát huy hiệu quả rõ trên cả hai máy (`−31,0%` đến `−51,5%`) với sai khác `0,0`; (2) Ở mô hình nặng nhất **ArcFace**, RTX 2060 SUPER CUDA (`5,96 ms`) nhanh gần gấp đôi GTX 1060 DirectML (`11,10 ms`), kéo tổng độ trễ GPU xuống `28,17 ms` (`~35,5 khung/giây` lý thuyết đơn luồng); (3) Ở mô hình nhẹ **PAD (`128×128`)**, CUDA bị hao phí khởi chạy kernel (`4,89 ms`) nên chạy chậm hơn cả CPU trên cùng máy (`3,23 ms`) lẫn DirectML (`2,33 ms`); (4) Thời gian CPU trên Máy B cao hơn Máy A dù xung nhịp `4,9 GHz` — chưa tách riêng được nguyên nhân giữa phiên bản ORT (`1.32.0` vs `1.24.4`), cấu trúc luồng (`8 nhân / 8 luồng` vs `6 nhân / 12 luồng`) và tải nền.
+- **Tóm tắt nhanh:** (1) Tối ưu bỏ 3 mô hình phụ phát huy hiệu quả rõ trên cả hai máy (`−31,0%` đến `−51,5%`) với sai khác `0,0`; (2) Ở mô hình nặng nhất **ArcFace**, RTX 2060 SUPER CUDA (`5,96 ms`) nhanh gần gấp đôi GTX 1060 DirectML (`11,10 ms`), kéo tổng độ trễ GPU thuần xuống `28,17 ms`; (3) Ở mô hình nhẹ **PAD (`128×128`)**, CUDA bị hao phí phóng `236` kernel rời rạc (`4,89 ms`) nên chạy chậm hơn CPU trên cùng máy (`3,23 ms`) lẫn DirectML (`2,33 ms`, gộp `1` nút); (4) Độ trễ CPU mặc định trên Máy B cao hơn Máy A đã được xác định nguyên nhân gốc do tranh chấp quay vòng luồng `allow_spinning=1` giữa nhiều session ONNX Runtime trên CPU `8` nhân/`8` luồng (xem mục phân tích và đo kiểm chứng ngay dưới).
 - **Giới hạn đối chiếu:** Hai máy thử khác đồng thời CPU, GPU, phiên bản ONNX Runtime (`1.24.4` DirectML vs `1.32.0` CUDA) và tải nền hệ thống, nên số liệu chỉ dùng đối chiếu hiệu năng thực tế giữa hai cấu hình triển khai, không quy kết thuần túy cho một yếu tố đơn lẻ và không phản ánh độ chính xác nhận diện hay độ trễ mạng/CSDL.
+
+### Phân tích nguyên nhân nghẽn CPU (`allow_spinning`) và tối ưu lai GPU + CPU (02/01/2027)
+
+Để giải thích hai điểm nghịch lý trên Máy B (`i7-9700K 4,9 GHz` OC chậm hơn `i5-10400F` khi chạy CPU mặc định; `PAD` trên CUDA chậm hơn CPU), nhóm đã chạy bổ sung hai phép đo chẩn đoán trên cùng máy (Windows, `ORT 1.32.0`, cùng bộ ảnh tổng hợp hạt giống `2027`, chưa sửa mã nguồn chính thức):
+
+1. **Khảo sát độc lập từng mô hình theo số luồng CPU (`15` lượt đo sau `3` lượt làm nóng):**
+   - `w600k_r50.onnx` (ArcFace) đơn lẻ: `1` luồng `211,68 ms`, `2` luồng `107,90 ms`, `4` luồng `57,66 ms`, `8` luồng (`allow_spinning=1`) `46,95 ms`, và `8` luồng (`allow_spinning=0`) còn **`42,39 ms`** (`P50: 41,05`, `min: 37,95 ms`).
+   - `det_10g.onnx` (SCRFD) đơn lẻ: `8` luồng mặc định (`allow_spinning=1`) vọt lên **`101,38 ms`** (`P95: 163,90 ms`), nhưng tắt quay vòng luồng (`allow_spinning=0`) tụt ngay về **`56,06 ms`** (`P50: 53,72`, `P95: 66,92 ms`).
+2. **Đo lại toàn bộ pipeline `process_frame` (`SCRFD + ArcFace + PAD`) với 3 cấu hình:**
+
+| Cấu hình thử nghiệm trên Máy B (`ORT 1.32.0`) | Số khung đo | SCRFD (ms) | ArcFace (ms) | PAD (ms) | **Tổng `total` (ms)** | P50 (ms) | P95 (ms) | RSS (MiB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| CPU tối ưu — mặc định (`allow_spinning=1`) | 30 | 164,64 | 147,16 | 7,15 | 324,52 | 316,85 | 402,06 | 507,8 |
+| **CPU tối ưu — tắt quay vòng (`allow_spinning=0`)** | 30 | **57,48** | **49,85** | **2,85** | **113,65** | **113,07** | **129,33** | 507,5 |
+| GPU CUDA thuần (`FACE_DEVICE=cuda`, từ bảng trên) | 100 | 13,54 | 5,96 | 4,89 | 28,17 | 27,56 | 32,97 | 1.102,7 |
+| **Lai GPU + CPU (`FACE_DEVICE=cuda`, `FACE_PAD_DEVICE=cpu`)** | 100 | **11,81** | **5,40** | **2,93** | **23,59** | **23,32** | **25,19** | **991,0** |
+
+```text
+Hiệu quả sau khi gỡ đúng nút thắt trên Máy B (ms/khung — càng ngắn càng nhanh):
+  CPU mặc định (spin=1)       ████████████████████████████████  324,52 ms
+  CPU Máy A (i5-10400F, ref)  ██████████████████                181,86 ms
+  CPU Máy B (spin=0)          ███████████                       113,65 ms  (-65,0% vs spin=1; -37,5% vs Máy A)
+
+  GPU Máy A (GTX 1060 DML)    ████████████████████████████████   31,80 ms
+  GPU Máy B (CUDA thuần)      ████████████████████████████       28,17 ms
+  GPU Máy B (CUDA + PAD CPU)  ████████████████████████           23,59 ms  (-16,3% vs CUDA thuần; -25,8% vs Máy A)
+```
+
+- **Nguyên nhân gốc đã chứng minh (CPU):** Mỗi `onnxruntime.InferenceSession` mặc định tự tạo một nhóm luồng nội bộ riêng và bật chế độ **busy-spin (`session.intra_op.allow_spinning=1`)**. Khi chạy nối tiếp nhiều session trong cùng tiến trình (`SCRFD` + `ArcFace` + `PAD` = `3` session; cấu hình ban đầu là `6` session), các luồng của session vừa chạy xong vẫn quay vòng chiếm nhân CPU ngay lúc session kế tiếp khởi chạy, gây tranh chấp nặng trên CPU `8` nhân/`8` luồng không Hyper-Threading. Chỉ cần đặt `session.intra_op.allow_spinning=0`, tổng độ trễ CPU trên `i7-9700K 4,9 GHz` giảm **65,0%** (`324,52 → 113,65 ms`, nhanh gấp **2,86 lần**) và nhanh hơn `i5-10400F` (`181,86 ms`) tới **37,5%** (`1,60×`) ở cả ba giai đoạn (`SCRFD`, `ArcFace`, `PAD`).
+- **Khuyến nghị cấu hình triển khai thực tế trên GPU NVIDIA:** Do `anti-spoof-mn3.onnx` (`128 × 128`) bị phân rã thành `236` nút CUDA rời rạc khi không dùng TensorRT, đặt **`FACE_DEVICE=cuda`** kết hợp **`FACE_PAD_DEVICE=cpu`** *(cả hai biến môi trường đã được hỗ trợ sẵn trong `FaceID-Backend/ai_service/passive.py`)* giúp hạ tổng độ trễ xuống **`23,59 ms`** (`P95: 25,19 ms`, giảm thêm **16,3%** trung bình và **23,6%** ở P95 so với CUDA thuần, đồng thời tiết kiệm `111,7 MiB` RAM và nhanh hơn **25,8%** / `1,35×` so với GTX 1060 DirectML).
+- **Ghi chú phạm vi:** Phép đo `allow_spinning=0` dùng `30` khung đo với monkey-patch cục bộ (chưa thay đổi mã nguồn chính thức `insightface_run.py`); cần kiểm chứng lại trên cả hai máy trước khi cân nhắc áp dụng làm cấu hình mặc định cho chế độ CPU.
 
 ## Kết quả tải 900 giây với AI giả lập
 
