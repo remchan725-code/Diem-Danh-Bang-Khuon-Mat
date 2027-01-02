@@ -171,3 +171,70 @@ Cả hai lần đều giữ nguyên dữ liệu đã đối chiếu sau từng c
 Bộ thử thay phản hồi HTTP 200 của Backend bằng 503 sau khi giao dịch hoàn tất. Máy B chốt đầu giờ rồi chuyển sang ca 2 trong lúc chờ đối chiếu. Ca mới không mang theo lịch thử lại hay thao tác chờ của ca 1. Máy A thấy đầu giờ đã đóng, mở cuối giờ rồi đăng xuất khi chưa nhận được kết quả. Khi đăng nhập lại và trở về ca 1, máy A hiển thị đúng lượt cuối giờ đang mở.
 
 Trong mỗi lần chạy, máy chủ nhận đúng bốn lệnh nghiệp vụ gồm mở đầu giờ, gửi mã, chốt đầu giờ và mở cuối giờ. Chỉ có một dòng hàng chờ đã chấp nhận và một dòng lịch sử của ca 1 ghi nhận đầu giờ. Không có lệnh ghi tự phát lại.
+
+## Mục 11.19 – Bảo mật và phục hồi phiên khi mất kết nối kéo dài (02/01/2027)
+
+Chạy từ thư mục gốc bằng `.\tests\qa_biometrics.ps1 -NetworkSync` cho cả bộ hoặc `.\tests\qa_biometrics.ps1 -LongOutage` để chọn riêng kịch bản mất kết nối kéo dài sau các kiểm thử nền.
+
+Hai ứng dụng Qt trên cùng máy đăng nhập cùng giảng viên giả, mở ca 1 và gửi một mã. Mô phỏng gián đoạn bằng HTTP 503 trên máy cục bộ. Gỡ phân công trong PostgreSQL Docker tạm khi hai ứng dụng đều mất kết nối. Máy B kết nối lại sớm, nhận 403 và đăng xuất (1,211 giây từ khi mở lại kết nối trong lần chạy cả bộ). Máy A không được mở, gửi hoặc chốt trong khi chờ xác minh. Điều kiện đạt là đăng xuất từ 60 đến dưới 62 giây tính từ lần xác minh thành công cuối cùng và không tự đăng nhập lại.
+
+| Lần chạy | Gián đoạn máy A | Tuổi phiên từ lần xác minh cuối khi đăng xuất | Kết quả |
+| --- | ---: | ---: | --- |
+| Cả bộ mạng | 61,01 giây | 60,021 giây | Đạt |
+| Chạy riêng sau khi ràng buộc tác vụ với phiên | 61,01 giây | 60,108 giây | Đạt |
+
+Kiểm tra thông tin đăng nhập trong ứng dụng, danh sách phiên và bộ hẹn giờ đã được dọn. Giảng viên thứ hai chỉ thấy lớp 2 với hàng chờ trống. Máy chủ vẫn có đúng một dòng cho_xac_nhan của ca 1 và chưa có lịch sử chính thức. Chỉ ghi một lần mở và một lần gửi mã.
+
+Giới hạn đo gồm xác thực giả lập, kiểm tra phân công thật trong cơ sở dữ liệu tạm và lỗi HTTP thay cho ngắt mạng vật lý. Mốc 60 giây áp dụng tại ứng dụng, không thu hồi phiên Supabase Auth từ xa. Phép thử đối chiếu hàng chờ máy chủ. SQLite ngoại tuyến vẫn dùng chung theo người dùng hệ điều hành.
+
+## Mục 11.20 – Cô lập dữ liệu ngoại tuyến theo tài khoản giảng viên (02/01/2027)
+
+Ứng dụng chọn kho sau khi đăng nhập và tải danh sách lớp thành công. Đường dẫn trên Windows là `%LOCALAPPDATA%\DiemDanhBangKhuonMat\accounts\<mã kho>\attendance.sqlite3`. Mã kho được tính bằng SHA-256 từ URL dự án Supabase, ký tự xuống dòng và UUID chuẩn hóa trong phản hồi Auth. Email nhập, mật khẩu và token không dùng làm tên kho. Kho demo dùng thư mục riêng `demo`.
+
+Khi dùng lần đầu, đăng nhập trực tuyến và chọn **Tải cache lớp**. Chọn **Điểm danh ngoại tuyến** khi phiên còn hiệu lực. Sau 60 giây không xác minh được phiên, đăng nhập lại đúng tài khoản để tiếp tục. Kiểm tra hàng chờ trên máy chủ trước khi gửi lại một yêu cầu đã mất phản hồi. Nút **Xóa cache của tôi** chỉ xóa ca và mẫu của tài khoản đang dùng, giữ các bản ghi chờ.
+
+Tệp chung cũ nằm ngoài thư mục accounts. Ứng dụng không mở, xóa, gán chủ hoặc tự gửi dữ liệu từ tệp này. Giữ tệp để đối soát riêng. Tách kho ở tầng ứng dụng không ngăn người có quyền đọc trực tiếp thư mục Windows. LOCAL_FERNET_KEY vẫn dùng cho vector, chưa mã hóa toàn bộ SQLite.
+
+### Kiểm thử bằng dữ liệu giả
+
+- Trong test_client_ui_and_mock.py, hai UUID dùng cùng email và cùng mã ca. Giữ phản hồi đầu của A, đăng xuất, chuyển sang B rồi trả phản hồi. Chỉ một yêu cầu của A rời máy. B bắt đầu với kho trống, gửi đúng mã B và xóa cache riêng. Khi A quay lại, A còn một ca, một mẫu và hai dòng chờ. Đổi dự án nhưng giữ UUID tạo kho khác. Tệp cũ có dòng chưa rõ chủ không đổi từng byte.
+- Trong test_read_retry.py, thiếu UUID hoặc UUID sai định dạng không mở được kho. Làm mới cùng UUID giữ kho, đổi UUID chấm dứt phiên trước khi gửi mã tiếp theo.
+- Chạy từng bộ bằng `.venv\Scripts\python.exe -m unittest discover -s tests -p <tên_tệp>`. Đạt 25 kiểm thử giao diện, 10 kiểm thử gửi lại và phiên, 12 kiểm thử test_local_attendance_core.py. Chạy thêm `.\tests\qa_biometrics.ps1` đạt 3 kiểm thử bảo mật sinh trắc học và 12 kiểm thử giảng viên trên PostgreSQL Docker tạm. Phản hồi Auth được mô phỏng.
+
+## Mục 11.21 – Đối soát và phục hồi từng bản ghi chưa rõ chủ (02/01/2027)
+
+1. Cập nhật cả FastAPI và ứng dụng giảng viên. Đăng nhập, chọn đúng lớp và ca, nhấn **Đối soát dữ liệu cũ của ca đã chọn**. Chế độ demo không có nút này.
+2. API GET `/api/v1/ca-hoc/{ca_hoc_id}/doi-soat` kiểm tra phiên và phân công hiện tại, trả về lịch, mã sinh viên trong lớp, trạng thái lượt, hàng chờ và lịch sử. Ứng dụng không tải bản ghi cũ lên để đối soát. Nếu thiếu quyền, mất kết nối hoặc máy chủ chưa hỗ trợ thì dừng.
+3. Ứng dụng đọc `%LOCALAPPDATA%\DiemDanhBangKhuonMat\attendance.sqlite3` bằng mode=ro. Chỉ xét dòng pending của ca đã chọn. So khớp lớp, ngày, giờ bắt đầu, sinh viên và lượt. Giữ riêng trường hợp thiếu thông tin, mã không duy nhất, trùng dữ liệu, đã có trong kho hoặc trên máy chủ, lượt chưa mở hoặc đã đóng. Không mở lại ca chỉ để phục hồi.
+4. **Phân công hiện tại không chứng minh ai đã tạo bản ghi cũ.** Chỉ chọn dòng có thể xác nhận là của mình. Nếu không chắc chắn, bấm Hủy. Khi xác nhận, ứng dụng đọc lại trạng thái máy chủ và dữ liệu trên máy, kiểm tra cả thời điểm mở lượt. Nếu phù hợp, ứng dụng sao chép một dòng vào kho riêng ở trạng thái pending, giữ mã yêu cầu và thời điểm gốc. Không nhập mẫu khuôn mặt.
+5. Trong cùng giao dịch SQLite, tệp `recovery.sqlite3` cạnh tệp chung ghi mã yêu cầu, mã kho nhận và thời điểm sao chép. Giữ tệp này cùng các kho khi sao lưu để tránh nhận lại trên cùng hồ sơ Windows. Tệp gốc vẫn ghi pending. Cơ chế này không phối hợp giữa các máy có bản sao riêng.
+6. Kiểm tra lại hàng chờ trước khi bấm **Đồng bộ bản ghi chờ**. Nút đồng bộ xử lý toàn bộ hàng chờ cá nhân. Máy chủ có thể thay đổi sau lần đối soát. Phục hồi cục bộ không thay đổi lịch sử chính thức.
+
+Kiểm thử bằng dữ liệu giả trong thư mục tạm và Docker. Đạt 9 kiểm thử test_offline_recovery.py, 26 giao diện, 12 lõi SQLite, 10 phiên và thử lại, 3 bảo mật sinh trắc học và 12 giảng viên. Hai tác vụ đồng thời cùng xem được một dòng trước khi ghi, chỉ một kho nhận được dòng đó. Đổi phiên giữa giao dịch hoàn tác cả hai tệp đích. Đã so sánh từng byte tệp gốc, thử hủy và xác nhận bằng Qt, kiểm tra 403 ngoài lớp và đối chiếu trước khi gửi mã, khi chờ, sau khi chốt bằng PostgreSQL Docker. API trong kiểm thử Qt được mô phỏng riêng.
+
+## Mục 11.22 – Đồng bộ bản ghi phục hồi trên nhiều thiết bị (02/01/2027)
+
+Khi xác nhận phục hồi, ứng dụng giữ UUID yêu cầu gốc và lưu ID sinh viên cùng thời điểm mở lượt trong bảng SQLite recovery_rounds. Các trường này được ghi cùng giao dịch với dòng chờ và dấu nhận cục bộ. Cập nhật FastAPI trước rồi cập nhật các ứng dụng. Chức năng dùng hai ràng buộc duy nhất hiện có của HangChoDiemDanh theo request_id và theo cặp đợt, sinh viên. Không cần thay đổi cấu trúc PostgreSQL.
+
+Khi bấm **Đồng bộ bản ghi chờ**, mỗi bản ghi phục hồi được kiểm tra qua POST /api/v1/diem-danh/phuc-hoi với chi_kiem_tra=true. Máy chủ kiểm tra quyền, ca, sinh viên và mã yêu cầu. Nếu đã nhận đúng dòng đang chờ hoặc đã chấp nhận, ứng dụng đánh dấu đồng bộ kể cả khi lượt vừa đóng. Nếu chưa nhận, chỉ gửi lệnh ghi khi lượt đang mở đúng mo_luc đã lưu. Máy chủ kiểm tra lại trong giao dịch. Dòng bị từ chối, khác mã yêu cầu, sai sinh viên hoặc đã có lịch sử không được tự ghi đè. Khi mất phản hồi ghi, ứng dụng chỉ hỏi lại kết quả. Nếu chưa rõ, dữ liệu vẫn chờ cho lần đồng bộ kế tiếp.
+
+**Lưu ý nâng cấp.** Giữ recovery.sqlite3 đi kèm kho cá nhân. Các dòng phục hồi từ 11.21 thiếu thời điểm mở lượt được nhận biết qua tệp này và giữ lại để đối soát thủ công. Nếu mất tệp này, các dòng cũ đó có thể không phân biệt được với dòng ngoại tuyến thông thường. Chưa triển khai công cụ gán lại lượt. Các dòng mới lưu thông tin lượt ngay trong kho cá nhân.
+
+### Phép thử tích hợp
+
+- Chạy .\tests\qa_biometrics.ps1 với PostgreSQL Docker tạm. Trong test_two_recovered_stores_lost_commit_reply, hai kho ở hai thư mục tạm phục hồi từ cùng nội dung SQLite. Hai phiên của cùng giảng viên đều kiểm tra trước khi ghi, sau đó đồng thời gửi qua FastAPI TestClient. Giả lập mất phản hồi sau khi giao dịch thêm mới đã hoàn tất. Mỗi thiết bị gửi đúng một lệnh ghi. Kết quả là một lần thêm, một lần nhận diện yêu cầu trùng, cả hai kho hết dòng chờ, PostgreSQL có đúng một dòng cho_xac_nhan cùng UUID và không có dòng lịch sử.
+- test_recovery_two_devices_and_reopened_round kiểm tra sai phân công, sai sinh viên, lượt đóng hoặc mở lại, mã yêu cầu xung đột, đối chiếu sau khi chốt và dùng lại UUID cho lượt khác.
+- Đạt 3 kiểm thử bảo mật sinh trắc học và 14 kiểm thử giảng viên trong Docker. Chạy riêng từng bộ bằng .venv\Scripts\python.exe -m unittest discover -s tests -p tên_tệp, đạt 13 test_offline_recovery.py, 12 test_local_attendance_core.py, 10 test_read_retry.py và 26 test_client_ui_and_mock.py. Tổng 78 kiểm thử. Dùng xác thực mô phỏng và dữ liệu giả, không đo mạng vật lý.
+
+## Mục 11.23 – Ngoại lệ và nhật ký xử lý điểm danh (02/01/2027)
+
+Trong ứng dụng giảng viên, mở **Ngoại lệ và nhật ký** ở màn hình chọn ca. Bộ lọc **Cần xử lý** liệt kê các dòng chờ có lỗi hoặc đã được xử lý, dòng thiếu mã và bản phục hồi cũ nhận biết được qua recovery.sqlite3. Dùng **Tất cả bản ghi chờ** để kiểm tra cả dòng chưa thử gửi. **Nhật ký xử lý** hiển thị cả sự kiện đã giải quyết. Chọn một dòng để xem lịch sử theo mã yêu cầu, thời điểm UTC và lý do.
+
+- **Kiểm tra lại** chỉ đối chiếu với máy chủ. Nếu máy chủ xác nhận đúng UUID, ca, lượt và sinh viên của dòng phục hồi, ứng dụng cập nhật trạng thái cục bộ. Với dòng nhập mã thông thường, sự hiện diện của sinh viên trong hàng chờ hoặc lịch sử không đủ để suy ra cùng yêu cầu.
+- **Tạm giữ** loại dòng khỏi lần đồng bộ hàng loạt. **Bỏ tạm giữ** cho phép xử lý tiếp, không tự gửi. Cả hai đều yêu cầu lý do.
+- **Gửi lại dòng này** cần lý do và chỉ xử lý dòng được chọn. Ứng dụng lưu lý do và tạm giữ trước khi liên hệ máy chủ. Với dòng nhập mã, ứng dụng kiểm tra lại ca, sinh viên, hàng chờ, lịch sử và sử dụng thời điểm mở lượt vừa đọc. Với dòng phục hồi, bắt buộc đối chiếu phiên bản lượt đã lưu ở Mục 11.22. Dòng phục hồi cũ thiếu phiên bản không thể gửi lại. Khi chưa xác minh được kết quả, kiểm tra lại trước khi bỏ giữ.
+- Nếu phiên kết thúc trong lúc gửi, chỉ kết quả đã xác minh trong đúng phiên mới được ghi nhận. Kiểm tra hàng chờ máy chủ sau khi đăng nhập lại vì thao tác có thể đã đến máy chủ.
+
+Nhật ký sync_events nằm trong SQLite riêng theo tài khoản trên thiết bị. Bản ghi lỗi dùng thông báo chuẩn hóa. Lý do do người dùng nhập lưu dạng văn bản, không nhập mật khẩu, khóa hoặc dữ liệu sinh trắc học. Chưa đồng bộ nhật ký giữa các máy, chưa chống chỉnh sửa trực tiếp tệp. Không có chức năng ép ghi nhận điểm danh, ghi đè kết quả bị từ chối hoặc xóa lịch sử.
+
+Kiểm thử với dữ liệu giả theo lệnh ở Mục 11.22 đạt 16 kiểm thử phục hồi, 12 lõi SQLite, 10 phiên và thử lại, 28 giao diện Qt, 3 bảo mật sinh trắc học và 14 giảng viên. Các trường hợp mới gồm lưu tạm giữ qua lần mở lại, cô lập theo tài khoản, từ chối cập nhật cũ, kiểm tra chỉ đọc, tránh gửi lại khi đã có hàng chờ, giải trình từng dòng và đăng xuất trong lúc chờ phản hồi.

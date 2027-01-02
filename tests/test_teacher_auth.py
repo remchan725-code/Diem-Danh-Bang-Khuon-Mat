@@ -373,10 +373,123 @@ class TeacherTests(unittest.TestCase):
             self.assertEqual(cur.fetchall(), [("mo",)])
 
     @unittest.skipUnless(os.getenv("FACEID_QA_PORT"), "Requires isolated local PostgreSQL with vector")
+    def test_two_recovered_stores_lost_commit_reply(self):
+        from tempfile import TemporaryDirectory
+        from threading import Barrier, local
+        from urllib.parse import urlsplit
+        from local_attendance_core import (CachedSession, LocalAttendanceStore, default_database_path,
+                                           offline_root, sync_pending_attendance)
+        from offline_recovery import review, restore
+
+        conn = self.prepare_classes()
+        self.client.headers["Authorization"] = "Bearer 1"
+        self.client.post(API + "/ca-hoc/1/dot-diem-danh/dau_gio/mo").raise_for_status()
+        snapshot = self.client.get(API + "/ca-hoc/1/doi-soat").json()
+        scope = ("qa", "a" * 64)
+        key = Fernet.generate_key()
+        stores = []
+        for index in range(2):
+            root = self.enterContext(TemporaryDirectory())
+            with patch.dict(os.environ, LOCALAPPDATA=root):
+                source = offline_root() / "attendance.sqlite3"
+                if index == 0:
+                    old = LocalAttendanceStore(source, key)
+                    old.replace_session_cache([CachedSession("1", "1", snapshot["ngay"], snapshot["gio_bat_dau"])])
+                    old.record_attendance_by_code("1", "QA1")
+                    original = source.read_bytes()
+                else:
+                    source.parent.mkdir(parents=True)
+                    source.write_bytes(original)
+                store = LocalAttendanceStore(default_database_path(owner=scope[1]), key)
+                item, = review(store, scope, 1, snapshot)[0]
+                restore(store, scope, item, snapshot, lambda: scope)
+                stores.append(store)
+
+        # Both devices see an empty queue. Discard only the first successful INSERT reply.
+        barrier = Barrier(2, timeout=10)
+        device = local()
+        writes = []
+        def transport(method, url, *, json, **kwargs):
+            response = self.client.request(method, urlsplit(url).path, json=json,
+                                           headers={"Authorization": "Bearer " + device.token})
+            response.raise_for_status()
+            state = response.json()["trang_thai"]
+            if state == "chua_nhan":
+                barrier.wait()
+            if not json["chi_kiem_tra"]:
+                writes.append(state)
+                if state == "da_them":
+                    raise api_client.requests.Timeout("reply lost after commit")
+            return response
+
+        def sync(index):
+            device.token = ("1", "101")[index]
+            return sync_pending_attendance(stores[index], self.fail, recover_fn=api_client.dong_bo_phuc_hoi)
+
+        with patch.multiple(api_client, _access="qa", _expires=float("inf"), BASE_URL="http://127.0.0.1"), \
+                patch.object(api_client.requests, "request", side_effect=transport), ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(sync, range(2)))
+        self.assertCountEqual(writes, ["da_them", "da_nhan"])
+        for result in results:
+            self.assertEqual(result["loi"], [])
+            self.assertEqual(result["con_cho"], 0)
+        with conn, conn.cursor() as cur:
+            cur.execute("SELECT request_id::text, trang_thai FROM HangChoDiemDanh")
+            self.assertEqual(cur.fetchall(), [(item.request, "cho_xac_nhan")])
+            cur.execute("SELECT count(*) FROM LichSuDiemDanh")
+            self.assertEqual(cur.fetchone()[0], 0)
+
+    @unittest.skipUnless(os.getenv("FACEID_QA_PORT"), "Requires isolated local PostgreSQL with vector")
+    def test_recovery_two_devices_and_reopened_round(self):
+        from threading import Barrier
+        conn = self.prepare_classes()
+        base = API + "/ca-hoc/1/dot-diem-danh"
+        url = API + "/diem-danh/phuc-hoi"
+        self.client.headers["Authorization"] = "Bearer 1"
+        def open_round(kind):
+            self.client.post(base + "/" + kind + "/mo").raise_for_status()
+            return self.client.get(base).json()["cac_dot"][kind]["mo_luc"]
+
+        payload = dict(ca_hoc_id=1, loai_dot="dau_gio", ma_sv="QA1", sinh_vien_id=1,
+                       request_id=str(uuid4()), mo_luc=open_round("dau_gio"), chi_kiem_tra=False)
+        def send(**changes):
+            return self.client.post(url, json=dict(payload, **changes))
+
+        self.assertEqual(self.client.post(url, headers={"Authorization": "Bearer 2"},
+                                          json=payload).status_code, 403)
+        self.assertEqual(send(sinh_vien_id=2).status_code, 409)
+        self.assertEqual(send(chi_kiem_tra=True).json()["trang_thai"], "chua_nhan")
+        self.client.post(base + "/dau_gio/xac-nhan").raise_for_status()
+        self.assertEqual(send().status_code, 409)
+        new = open_round("dau_gio")
+        self.assertEqual(send().status_code, 409)
+        payload["mo_luc"] = new
+        barrier = Barrier(2, timeout=5)
+
+        def device(token):
+            headers = {"Authorization": "Bearer " + token}
+            check = self.client.post(url, headers=headers, json=dict(payload, chi_kiem_tra=True))
+            self.assertEqual(check.json()["trang_thai"], "chua_nhan")
+            barrier.wait()
+            return self.client.post(url, headers=headers, json=payload).json()["trang_thai"]
+
+        with ThreadPoolExecutor(2) as pool:
+            self.assertCountEqual(pool.map(device, ["1", "101"]), ["da_them", "da_nhan"])
+        self.assertEqual(send(request_id=str(uuid4())).status_code, 409)
+        self.client.post(base + "/dau_gio/xac-nhan").raise_for_status()
+        self.assertEqual(send(chi_kiem_tra=True).json()["trang_thai"], "da_nhan")
+        self.assertEqual(send(loai_dot="cuoi_gio", mo_luc=open_round("cuoi_gio")).status_code, 409)
+        with conn, conn.cursor() as cur:
+            cur.execute("SELECT request_id::text, trang_thai FROM HangChoDiemDanh")
+            self.assertEqual(cur.fetchall(), [(payload["request_id"], "chap_nhan")])
+
+    @unittest.skipUnless(os.getenv("FACEID_QA_PORT"), "Requires isolated local PostgreSQL with vector")
     def test_shared_round_status(self):
         self.prepare_classes()
         base = API + "/ca-hoc/1/dot-diem-danh"
         self.client.headers["Authorization"] = "Bearer 2"
+        review = API + "/ca-hoc/1/doi-soat"
+        self.assertEqual(self.client.get(review).status_code, 403)
         self.assertEqual(self.client.get(base).status_code, 403)
         self.client.headers["Authorization"] = "Bearer 1"
         def status():
@@ -405,9 +518,18 @@ class TeacherTests(unittest.TestCase):
         current = status()["cac_dot"]["dau_gio"]
         self.assertEqual(current["so_cho"], 0)
         code["mo_luc"] = current["mo_luc"]
+        def snapshot():
+            rows = self.client.get(review).json()["rows"]
+            self.assertEqual({r["ma_sv"] for r in rows}, {"QA1"})
+            return next(r for r in rows if r["loai_dot"] == "dau_gio")
+        self.assertEqual(snapshot()["mo_luc"], current["mo_luc"])
+        self.assertFalse(snapshot()["hang_cho"])
         self.client.post(manual, json=code).raise_for_status()
+        self.assertTrue(snapshot()["hang_cho"])
         self.assertEqual(status()["cac_dot"]["dau_gio"]["so_cho"], 1)
         self.client.post(close, params={"mo_luc": current["mo_luc"]}).raise_for_status()
+        self.assertTrue(snapshot()["lich_su"])
+        self.assertIsNone(snapshot()["mo_luc"])
         self.assertEqual(status()["cac_dot"]["dau_gio"]["so_cho"], 0)
         self.assertFalse(status()["da_chot"])
         self.assertEqual(self.client.post(start, params={"mo_luc": old}).status_code, 409)

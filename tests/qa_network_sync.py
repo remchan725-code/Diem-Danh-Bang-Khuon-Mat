@@ -12,7 +12,7 @@ from threading import Event, Thread
 from time import monotonic, sleep
 
 
-def device(pipe, url, token):
+def device(pipe, url, token, alternate=None):
     os.environ.update(QT_QPA_PLATFORM="offscreen", APP_MOCK="false", NO_PROXY="127.0.0.1",
                       BACKEND_API_BASE_URL=url)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "FaceID-Client"))
@@ -21,7 +21,9 @@ def device(pipe, url, token):
 
     # Only the identity provider is simulated. Class lists and attendance use HTTP.
     def login(email, password):
-        ui.api_client._access = token + "." + str(secrets.randbits(64))
+        key = alternate if email == "other@example.invalid" else token
+        ui.api_client._scan_session = secrets.token_hex(16)
+        ui.api_client._access = key + "." + str(secrets.randbits(64))
         ui.api_client._expires = float("inf")
     ui.api_client.dang_nhap = login
     login(None, None)
@@ -54,9 +56,9 @@ def device(pipe, url, token):
                 dialog.revoke.click()
         elif command == "logout":
             live.nut_dang_xuat.click()
-        elif command == "login":
+        elif command in ("login", "other"):
             window.vai_tro.hien(1)
-            window.vai_tro.email.setText("qa@example.invalid")
+            window.vai_tro.email.setText("other@example.invalid" if command == "other" else "qa@example.invalid")
             window.vai_tro.password.setText("qa")
             window.vai_tro.submit.click()
         elif command == "resume":
@@ -75,6 +77,10 @@ def device(pipe, url, token):
         elif command == "last":
             live.combo_dot.setCurrentIndex(1)
         pipe.send(dict(status=live._status, ready=live.nut_gui_ma.isEnabled(),
+                       age=monotonic() - window._last_verified,
+                       monitor=window._monitor.isActive(), fields_clear=not live.ma_sv.text() and not live.nhan_ket_qua.text(),
+                       classes=[window.man_bat_dau.combo_lop.itemData(i)
+                                for i in range(window.man_bat_dau.combo_lop.count())],
                        pending=bool(live._pending_action), retry=live._read_retry.isActive(),
                        failures=live._read_backoff.failures, reading=live._status_worker is not None,
                        devices=window.phien.devices.count(), checking=window._device_worker is not None,
@@ -89,10 +95,10 @@ def device(pipe, url, token):
 
 
 class NetworkSync(unittest.TestCase):
-    def start_device(self, url, token):
+    def start_device(self, url, token, alternate=None):
         ctx = mp.get_context("spawn")
         parent, child = ctx.Pipe()
-        proc = ctx.Process(target=device, args=(child, url, token))
+        proc = ctx.Process(target=device, args=(child, url, token, alternate))
         proc.start()
         child.close()
 
@@ -309,6 +315,95 @@ class NetworkSync(unittest.TestCase):
             self.assertEqual(cur.fetchall(), [("chap_nhan",)])
             cur.execute("SELECT ca_hoc_id, dau_gio, cuoi_gio FROM LichSuDiemDanh")
             self.assertEqual(cur.fetchall(), [(1, True, False)])
+
+    def test_long_outage(self):
+        """Two sessions of teacher 1 lose contact. Only one reconnects before expiry."""
+        from fastapi.responses import Response
+        import test_teacher_auth as fixture
+
+        conn, backend = self.prepare()
+        with conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM PhanCongGiangVien WHERE giang_vien_id=%s AND lop_id=1",
+                        (fixture.identity(2)["id"],))
+        keys = [secrets.token_hex(24) for _ in range(3)]
+        auth = [b"Bearer " + key.encode() for key in keys]
+        offline = [Event(), Event(), Event()]
+        denied, writes = [], []
+
+        async def network(scope, receive, send):
+            headers = dict(scope["headers"])
+            bearer, _, login_id = headers.get(b"authorization", b"").partition(b".")
+            if bearer not in auth or not login_id.isdigit():
+                return await Response(status_code=401)(scope, receive, send)
+            index = auth.index(bearer)
+            if offline[index].is_set():
+                return await Response(status_code=503)(scope, receive, send)
+            uid = 2 if index == 2 else 1
+            headers[b"authorization"] = f"Bearer {int(login_id)*100+uid}".encode()
+            if scope["method"] == "POST":
+                writes.append((index, scope["path"].split("/")[-1]))
+
+            async def observe(message):
+                if message["type"] == "http.response.start" and message["status"] == 403:
+                    denied.append(index)
+                await send(message)
+            await backend(dict(scope, headers=list(headers.items())), receive, observe)
+
+        url = self.serve(network)
+        a, b = [self.start_device(url, key, keys[2]) for key in keys[:2]]
+        self.until(a, lambda s: s["start"] and s["devices"], "verified teacher 1")
+        a("open")
+        self.until(a, lambda s: s["ready"], "open before outage")
+        a("submit")
+        for read in (a, b):
+            self.until(read, lambda s: s["devices"] and s["ready"] and
+                       s["status"]["cac_dot"]["dau_gio"]["so_cho"] == 1, "pending before outage")
+        start = monotonic()
+        for i, read in enumerate((a, b)):
+            offline[i].set()
+            read("refresh")
+            stale = self.until(read, lambda s: s["retry"], "paused during outage")
+            self.assertFalse(stale["ready"] or stale["confirm"] or stale["start"])
+        with conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM PhanCongGiangVien WHERE giang_vien_id=%s", (fixture.identity(1)["id"],))
+            self.assertEqual(cur.rowcount, 1)
+        offline[1].clear()
+        revoked = self.until(b, lambda s: s["signed_out"], "revoked while disconnected")
+        self.assertIn(1, denied)
+        self.assertIn("không còn quyền", revoked["reason"])
+        self.assertLess(revoked["age"], 60)
+        while True:
+            state = a()
+            self.assertFalse(state["ready"] or state["confirm"] or state["start"])
+            if state["signed_out"]:
+                break
+            self.assertLess(monotonic() - start, 64)
+            sleep(.1)
+        self.assertIn("60 giây", state["reason"])
+        self.assertTrue(60 <= state["age"] < 62, state)
+        for ended in (state, revoked):
+            self.assertTrue(ended["fields_clear"])
+            self.assertFalse(any(ended[k] for k in ("monitor", "polling", "status", "devices",
+                                                     "events", "pending", "retry", "classes")))
+        # Keep the outage itself longer than a minute, independent of last verification.
+        sleep(max(0, 61 - (monotonic() - start)))
+        offline[0].clear()
+        self.assertTrue(a()["signed_out"])
+        print(f"outage={monotonic()-start:.2f}s signed_out_age={state['age']:.3f}s", flush=True)
+        a("other")
+        new = self.until(a, lambda s: s["session"] and s["devices"], "teacher 2 login")
+        self.assertEqual(new["classes"], [2])
+        a("resume")
+        fresh = self.until(a, lambda s: s["status"], "teacher 2 session")
+        self.assertEqual(fresh["status"]["ca_hoc_id"], 2)
+        self.assertEqual(fresh["status"]["cac_dot"]["dau_gio"]["so_cho"], 0)
+        self.assertFalse(fresh["ready"] or fresh["pending"])
+        self.assertEqual(writes, [(0, "mo"), (0, "ma-sv")])
+        with conn, conn.cursor() as cur:
+            cur.execute("SELECT sinh_vien_id, trang_thai FROM HangChoDiemDanh")
+            self.assertEqual(cur.fetchall(), [(1, "cho_xac_nhan")])
+            cur.execute("SELECT count(*) FROM LichSuDiemDanh")
+            self.assertEqual(cur.fetchone(), (0,))
 
     def test_network_sync(self):
         from fastapi.responses import Response

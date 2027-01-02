@@ -1,5 +1,5 @@
 param([switch]$AttendanceLoad, [switch]$GpuStress, [ValidateRange(0,3600)][int]$SoakSeconds=0,
-      [switch]$NetworkSync,
+      [switch]$NetworkSync, [switch]$LongOutage,
       [ValidateRange(1,16)][int]$Rate=4,
       [ValidateSet('mock','cpu','dml','cuda')][string]$AiDevice='mock')
 $ErrorActionPreference="Stop"
@@ -53,6 +53,9 @@ ROLLBACK;
  if($NetworkSync){
    .venv/Scripts/python.exe tests/qa_network_sync.py
    if($LASTEXITCODE -ne 0){throw 'Network sync test failed'}
+ }elseif($LongOutage){
+   .venv/Scripts/python.exe tests/qa_network_sync.py NetworkSync.test_long_outage
+   if($LASTEXITCODE -ne 0){throw 'Long outage test failed'}
  }
  if($AttendanceLoad -or $SoakSeconds){
    $extraArgs = @()

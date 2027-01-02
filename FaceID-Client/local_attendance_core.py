@@ -2,7 +2,7 @@ import base64
 import os
 import sqlite3
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -61,11 +61,16 @@ class FaceExtractor(Protocol):
         ...
 
 
-def default_database_path(mock: bool = False) -> Path:
+def offline_root() -> Path:
     app_data = os.getenv("LOCALAPPDATA")
     base_path = Path(app_data) if app_data else Path.home() / ".local" / "share"
-    filename = "attendance_mock.sqlite3" if mock else "attendance.sqlite3"
-    return base_path / "DiemDanhBangKhuonMat" / filename
+    return base_path / "DiemDanhBangKhuonMat"
+
+
+def default_database_path(*, owner: str) -> Path:
+    if owner != "demo" and (len(owner) != 64 or any(c not in "0123456789abcdef" for c in owner)):
+        raise ValueError("Mã kho ngoại tuyến không hợp lệ.")
+    return offline_root() / "accounts" / owner / "attendance.sqlite3"
 
 
 def _normalize_round(loai_dot: str) -> str:
@@ -163,7 +168,7 @@ class InsightFaceExtractor:
 class LocalAttendanceStore:
     def __init__(
         self,
-        database_path: str | Path | None = None,
+        database_path: str | Path,
         encryption_key: bytes | str | None = None,
     ) -> None:
         key = encryption_key or os.getenv("LOCAL_FERNET_KEY")
@@ -175,7 +180,7 @@ class LocalAttendanceStore:
             key = key.encode("ascii")
 
         self._fernet = Fernet(key)
-        self.database_path = Path(database_path or default_database_path())
+        self.database_path = Path(database_path)
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
@@ -228,6 +233,22 @@ class LocalAttendanceStore:
                         CHECK (sync_status IN ('pending', 'synced')),
                     UNIQUE (ca_hoc_id, loai_dot, sinh_vien_id)
                 );
+
+                CREATE TABLE IF NOT EXISTS recovery_rounds (
+                    request_id TEXT PRIMARY KEY,
+                    student_id INTEGER NOT NULL,
+                    opened TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS sync_events (
+                    id INTEGER PRIMARY KEY,
+                    request_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    detail TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    held INTEGER NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE INDEX IF NOT EXISTS sync_event_request ON sync_events(request_id, id);
                 """
             )
             # Nâng cấp schema cũ (từ tháng 11/2026) nếu đã có file SQLite trước đó.
@@ -503,17 +524,59 @@ class LocalAttendanceStore:
             rows = connection.execute(
                 f"""
                 SELECT a.request_id, a.ca_hoc_id, a.loai_dot, a.sinh_vien_id,
+                       r.student_id AS recovered_student, r.opened AS recovered_opened,
+                       e.id AS event_id, e.detail AS detail, COALESCE(e.held, 0) AS held,
                        COALESCE(a.ma_sv, s.ma_sv) AS ma_sv,
                        COALESCE(s.ho_ten, a.ma_sv, a.sinh_vien_id) AS ho_ten,
                        a.thoi_gian, a.trang_thai, a.sync_status
                 FROM local_attendance a
                 LEFT JOIN cached_students s ON s.sinh_vien_id = a.sinh_vien_id
+                LEFT JOIN recovery_rounds r ON r.request_id = a.request_id
+                LEFT JOIN sync_events e ON e.id = (
+                    SELECT max(id) FROM sync_events WHERE request_id = a.request_id
+                )
                 WHERE a.sync_status = 'pending'{where_session}
                 ORDER BY a.thoi_gian
                 """,
                 params,
             ).fetchall()
-        return [dict(row) for row in rows]
+        pending = [dict(row) for row in rows]
+        # 11.21 recorded only the claim. Never substitute the currently open round.
+        ledger = offline_root() / "recovery.sqlite3"
+        if (pending and self.database_path.parent.parent == offline_root() / "accounts"
+                and self.database_path.parent.name != "demo" and ledger.is_file()):
+            with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as claims:
+                for row in pending:
+                    if row["recovered_opened"] is None and claims.execute(
+                        "SELECT 1 FROM claims WHERE request_id=?", (row["request_id"],)
+                    ).fetchone():
+                        row["legacy_claim"] = True
+        return pending
+
+    def sync_history(self, request_id=None):
+        with self._connect() as db:
+            return [dict(row) for row in db.execute("""
+                SELECT e.*, a.ca_hoc_id, a.loai_dot, a.ma_sv FROM sync_events e
+                JOIN local_attendance a ON a.request_id=e.request_id
+                WHERE ? IS NULL OR e.request_id=? ORDER BY e.id DESC
+            """, (request_id, request_id))]
+
+    def record_sync_event(self, row, action, detail, reason="", *, synced=False, held=None):
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("""
+                SELECT (SELECT max(id) FROM sync_events WHERE request_id=a.request_id)
+                FROM local_attendance a WHERE request_id=? AND sync_status='pending'
+            """, (row["request_id"],)).fetchone()
+            if current is None or current[0] != row.get("event_id"):
+                raise ValueError("Bản ghi đã thay đổi. Hãy tải lại danh sách.")
+            if synced:
+                db.execute("UPDATE local_attendance SET sync_status='synced' WHERE request_id=?",
+                           (row["request_id"],))
+            cursor = db.execute("""INSERT INTO sync_events(request_id, action, detail, reason, held)
+                                VALUES (?,?,?,?,?)""", (row["request_id"], action, detail, reason,
+                                                       row.get("held", 0) if held is None else held))
+            return cursor.lastrowid
 
     def mark_attendance_synced(self, request_ids: Sequence[str]) -> None:
         if not request_ids:
@@ -530,21 +593,45 @@ class LocalAttendanceStore:
             )
 
 
+def sync_error_message(exc):
+    # Do not persist raw transport exceptions, URLs or response bodies.
+    text = str(exc).lower()
+    for markers, detail in (
+        (("thiếu thời điểm",), "Thiếu thời điểm mở lượt. Cần đối soát thủ công."),
+        (("từ chối", "bản ghi khác"), "Có bản ghi khác hoặc bản ghi bị từ chối. Cần đối soát."),
+        (("đã có lịch sử",), "Sinh viên đã có lịch sử trong lượt này."),
+        (("đã thay đổi", "đã đóng", "chưa mở", "không tìm thấy lượt"), "Lượt chưa mở, đã đóng hoặc đã thay đổi."),
+        (("sinh viên",), "Không xác minh được sinh viên trong lớp."),
+        (("không khớp",), "Thông tin đối chiếu không khớp. Giữ bản ghi để kiểm tra."),
+    ):
+        if any(marker in text for marker in markers):
+            return detail
+    return "Chưa xác nhận được kết quả. Kiểm tra kết nối và đối soát lại."
+
+
 def sync_pending_attendance(
     store: LocalAttendanceStore,
     gui_ma_fn: Callable[[int, str, str], dict],
     ca_hoc_id: str | int | None = None,
     stop_on: tuple[type[Exception], ...] = (),
+    recover_fn: Callable[[dict], str] | None = None,
+    recheck_fn: Callable | None = None,
 ) -> dict:
     """Đẩy các bản ghi ngoại tuyến đang chờ vào HangChoDiemDanh thông qua endpoint gửi mã SV."""
     pending = store.get_pending_attendance(ca_hoc_id=ca_hoc_id)
     synced = 0
+    confirmed = 0
+    held = 0
     errors: list[str] = []
 
     for row in pending:
+        if row.get("held"):
+            held += 1
+            continue
         dot_label = "Đầu giờ" if row["loai_dot"] == "dau_gio" else "Cuối giờ"
         ma_sv = (row.get("ma_sv") or "").strip()
         if not ma_sv:
+            store.record_sync_event(row, "Lỗi", "Thiếu mã sinh viên.")
             errors.append(
                 f"Ca #{row['ca_hoc_id']} ({dot_label}): thiếu mã sinh viên cho bản ghi {row['sinh_vien_id']}"
             )
@@ -552,21 +639,46 @@ def sync_pending_attendance(
         try:
             session_int = int(row["ca_hoc_id"])
         except (TypeError, ValueError):
+            store.record_sync_event(row, "Lỗi", "Mã ca không hợp lệ.")
             errors.append(f"Ca '{row['ca_hoc_id']}' ({dot_label}) - {ma_sv}: mã ca không hợp lệ")
             continue
         try:
-            gui_ma_fn(session_int, row["loai_dot"], ma_sv)
+            if row.get("legacy_claim"):
+                raise ValueError("Bản phục hồi cũ thiếu thời điểm mở lượt. Cần đối soát thủ công.")
+            if row.get("recovered_opened") is not None:
+                if not recover_fn:
+                    raise ValueError("Chưa hỗ trợ đồng bộ bản ghi phục hồi.")
+                status = recover_fn(row)
+                if status not in ("da_them", "da_nhan"):
+                    raise ValueError("Chưa xác nhận được bản ghi phục hồi.")
+                confirmed += int(status == "da_nhan")
+            elif row.get("event_id") and recheck_fn:
+                detail, accepted = recheck_fn(row, retry=True)
+                if not accepted:
+                    store.record_sync_event(row, "Cần đối soát", detail, held=True)
+                    held += 1
+                    errors.append(f"Ca #{session_int} ({dot_label}) - {ma_sv}: {detail}")
+                    continue
+            else:
+                gui_ma_fn(session_int, row["loai_dot"], ma_sv)
         except stop_on:
             raise
         except Exception as exc:
-            errors.append(f"Ca #{session_int} ({dot_label}) - {ma_sv}: {exc}")
+            detail = sync_error_message(exc)
+            store.record_sync_event(row, "Lỗi", detail)
+            errors.append(f"Ca #{session_int} ({dot_label}) - {ma_sv}: {detail}")
             continue
-        store.mark_attendance_synced([row["request_id"]])
+        if row.get("event_id"):
+            store.record_sync_event(row, "Đồng bộ", "Máy chủ đã nhận.", synced=True)
+        else:
+            store.mark_attendance_synced([row["request_id"]])
         synced += 1
 
     return {
         "tong": len(pending),
         "thanh_cong": synced,
+        "da_nhan_truoc": confirmed,
+        "tam_giu": held,
         "loi": errors,
         "con_cho": store.cache_summary()["pending"],
     }

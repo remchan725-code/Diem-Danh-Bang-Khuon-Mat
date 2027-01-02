@@ -18,6 +18,32 @@ class RetryTests(unittest.TestCase):
         self.sleep = self.enterContext(patch.object(api, "sleep"))
         self.busy = Mock(status_code=503, headers={"Retry-After": "2"})
 
+    def test_offline_scope_requires_auth_uuid_and_rejects_identity_change(self):
+        self.enterContext(patch.dict(api.os.environ, SUPABASE_URL="https://qa.invalid",
+                                     SUPABASE_PUBLISHABLE_KEY="qa"))
+        self.enterContext(patch.multiple(api, _owner=None, _refresh=None))
+        token = self.enterContext(patch.object(api.requests, "post")).return_value
+        token.status_code = 200
+        data = dict(access_token="qa", refresh_token="r", expires_in=1)
+        token.json.return_value = data
+        for user in (None, {"id": "../unsafe"}):
+            data["user"] = user
+            api.dang_nhap("qa@example.invalid", "qa")
+            self.assertIsNone(api.offline_scope())
+        data["user"] = {"id": "00000000-0000-4000-8000-000000000001"}
+        api.dang_nhap("qa@example.invalid", "qa")
+        scope = api.offline_scope()
+        self.assertIsNotNone(scope)
+        self.request.return_value.status_code = 200
+        api.gui_ma_sv(1, "dau_gio", "A")
+        self.assertEqual(api.offline_scope(), scope)
+        data["user"] = {"id": "00000000-0000-4000-8000-000000000002"}
+        with self.assertRaises(api.SessionEnded):
+            api.gui_ma_sv(1, "dau_gio", "B")
+        self.request.assert_called_once()
+        self.assertIsNone(api.offline_scope())
+        self.assertIsNone(api.session_key())
+
     def test_backoff_floor_cap_and_reset(self):
         backoff = ReadBackoff()
         with patch("read_retry.uniform", return_value=10):
@@ -65,6 +91,40 @@ class RetryTests(unittest.TestCase):
             api.gui_ma_sv(1, "dau_gio", "QA")
         self.assertEqual(self.request.call_count, 4)
         self.sleep.assert_not_called()
+
+    def test_old_denial_does_not_clear_new_login(self):
+        def reply(*args, **kwargs):
+            api._scan_session = "other"
+            api._access = "later"
+            return Mock(status_code=403)
+        self.request.side_effect = reply
+        with self.assertRaises(api.SessionChanged):
+            api.lay_danh_sach_lop()
+        self.assertEqual(api.session_key(), "other")
+        self.assertEqual(api._access, "later")
+
+    def test_task_queued_while_signed_out_cannot_use_next_login(self):
+        api._access = None
+        queued = api.bind_session(api.gui_ma_sv)
+        api._scan_session = "other"
+        api._access = "later"
+        with self.assertRaises(api.SessionChanged):
+            queued(1, "dau_gio", "QA1")
+        self.request.assert_not_called()
+
+    def test_batch_cannot_submit_second_row_under_other_account(self):
+        def batch():
+            api.gui_ma_sv(1, "dau_gio", "QA1")
+            api._scan_session = "other"
+            api._access = "later"
+            api.gui_ma_sv(1, "dau_gio", "QA2")
+        self.request.return_value = Mock(status_code=200)
+        with self.assertRaises(api.SessionChanged):
+            api.bind_session(batch)()
+        self.request.assert_called_once()
+        self.assertEqual(api.session_key(), "other")
+        api.lay_danh_sach_lop()
+        self.assertEqual(self.request.call_count, 2)
 
     def test_revocation_does_not_retry(self):
         self.request.return_value = Mock(status_code=403)

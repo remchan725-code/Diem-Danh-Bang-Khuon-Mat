@@ -37,6 +37,202 @@ class ClientAsyncUiTests(unittest.TestCase):
         self.addCleanup(self.window.close)
         self.window.show()
 
+    def open_exceptions(self):
+        from tempfile import TemporaryDirectory
+        from cryptography.fernet import Fernet
+        root = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, LOCALAPPDATA=root, LOCAL_FERNET_KEY=Fernet.generate_key().decode()))
+        scope = ("session", "a" * 64)
+        self.window._offline_scope = scope
+        self.enterContext(patch.object(api_client, "offline_scope", return_value=scope))
+        store = self.window.lay_offline_store()
+        for n in (1, 2):
+            store.record_attendance("101", str(n), ma_sv=f"SV{n}")
+        def failed(*args):
+            raise ValueError("Lượt đã đóng")
+        ui.sync_pending_attendance(store, failed)
+        start = self.window.man_bat_dau
+        start.nut_ngoai_le.click()
+        dialog = start._review_dialog
+        self.assertEqual(dialog.table.rowCount(), 2)
+        dialog.table.selectRow(0)
+        return start, dialog, store
+
+    def test_hold_release_and_single_retry_with_reason(self):
+        start, dialog, store = self.open_exceptions()
+        row = dialog.selected
+        code = row["ma_sv"]
+        dialog.hold.click()
+        self.assertIn("nhập lý do", dialog.message.text())
+        dialog.reason.setText("Cần xác minh")
+        dialog.hold.click()
+        dialog.table.selectRow(0)
+        self.assertFalse(dialog.retry.isEnabled())
+        dialog.reason.setText("Đã xác minh")
+        dialog.hold.click()
+        dialog.table.selectRow(0)
+        snapshot = dict(ca_hoc_id=101, rows=[dict(id=int(row["sinh_vien_id"]), ma_sv=code,
+                        loai_dot="dau_gio", mo_luc="v1", hang_cho=False, lich_su=False)])
+        with patch.object(api_client, "doi_soat_ngoai_tuyen", return_value=snapshot), \
+             patch.object(api_client, "gui_ma_sv", return_value={"da_co_trong_hang_cho": False}) as send:
+            dialog.check.click()
+            _wait_until(lambda: not start.co_tac_vu_dang_chay())
+            send.assert_not_called()
+            dialog.table.selectRow(0)
+            dialog.reason.setText("Đã kiểm tra lượt")
+            dialog.retry.click()
+            _wait_until(lambda: not start.co_tac_vu_dang_chay())
+            send.assert_called_once_with(101, "dau_gio", code, mo_luc="v1")
+        self.assertEqual(store.cache_summary()["pending"], 1)
+        events = store.sync_history(row["request_id"])
+        self.assertEqual([e["action"] for e in events],
+                         ["Gửi lại", "Yêu cầu gửi lại", "Kiểm tra", "Bỏ tạm giữ", "Tạm giữ", "Lỗi"])
+        self.assertEqual(events[0]["reason"], "Đã kiểm tra lượt")
+        dialog.filters.setCurrentIndex(2)
+        dialog.table.selectRow(0)
+        self.assertIn("Đã kiểm tra lượt", dialog.history.toPlainText())
+        self.assertFalse(dialog.retry.isEnabled())
+        dialog.reject()
+
+    def test_exception_logout_drops_delayed_result(self):
+        start, dialog, store = self.open_exceptions()
+        ready, release = Event(), Event()
+        def delayed(*args):
+            ready.set()
+            release.wait(3)
+            return "late", True
+        with patch.object(ui, "reconcile", side_effect=delayed):
+            dialog.reason.setText("Đã kiểm tra lớp")
+            dialog.retry.click()
+            try:
+                _wait_until(ready.is_set)
+                self.window._xoa_phien()
+                self.assertIsNone(start._review_dialog)
+            finally:
+                release.set()
+                _wait_until(lambda: not start.co_tac_vu_dang_chay())
+        self.assertEqual(store.cache_summary()["pending"], 2)
+        self.assertEqual(len(store.sync_history()), 3)
+        self.assertEqual(store.sync_history()[0]["action"], "Yêu cầu gửi lại")
+        self.assertEqual(sum(row["held"] for row in store.get_pending_attendance()), 1)
+
+    def test_recovery_requires_confirmation_and_rechecks_without_upload(self):
+        from tempfile import TemporaryDirectory
+        from cryptography.fernet import Fernet
+        from local_attendance_core import CachedSession, LocalAttendanceStore, offline_root
+
+        root = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, LOCALAPPDATA=root, LOCAL_FERNET_KEY=Fernet.generate_key().decode()))
+        old = LocalAttendanceStore(offline_root() / "attendance.sqlite3")
+        old.replace_session_cache([CachedSession("101", "1", "2027-01-02", "08:00")])
+        old.record_attendance_by_code("101", "SV1")
+        scope = ("session", "a" * 64)
+        self.window._offline_scope = scope
+        self.enterContext(patch.object(api_client, "offline_scope", return_value=scope))
+        info = self.enterContext(patch.object(ui.QMessageBox, "information"))
+        send = self.enterContext(patch.object(api_client, "gui_ma_sv"))
+        read = self.enterContext(patch.object(api_client, "doi_soat_ngoai_tuyen"))
+        read.return_value = dict(ca_hoc_id=101, lop_id=1, ngay="2027-01-02", gio_bat_dau="08:00:00",
+                                 rows=[dict(id=12, ma_sv="SV1", loai_dot="dau_gio", hang_cho=False,
+                                            lich_su=False, mo_luc="2027-01-02T08:00:00+07:00")])
+        start = self.window.man_bat_dau
+        start.combo_ca.addItem("Ca 101", 101)
+        store = self.window.lay_offline_store()
+        for accept in (False, True):
+            timer = QTimer(self.window)
+            def respond():
+                if start._review_dialog:
+                    timer.stop()
+                    if accept:
+                        start._review_dialog.accept()
+                    else:
+                        start._review_dialog.reject()
+            timer.timeout.connect(respond)
+            timer.start(10)
+            start.nut_doi_soat.click()
+            _wait_until(lambda: not start.co_tac_vu_dang_chay())
+            self.assertEqual(store.cache_summary()["pending"], int(accept))
+        self.assertEqual(read.call_count, 3)
+        info.assert_called_once()
+        send.assert_not_called()
+
+    def test_offline_accounts_isolate_cache_queue_and_late_sync(self):
+        from tempfile import TemporaryDirectory
+        from cryptography.fernet import Fernet
+        from local_attendance_core import CachedSession, CachedStudent, LocalAttendanceStore, MODEL_VERSION
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        key = Fernet.generate_key().decode()
+        self.enterContext(patch.dict(os.environ, LOCALAPPDATA=str(root), LOCAL_FERNET_KEY=key,
+                                     SUPABASE_URL="https://one.invalid", SUPABASE_PUBLISHABLE_KEY="qa"))
+        token = self.enterContext(patch.object(api_client.requests, "post")).return_value
+        token.status_code = 200
+        self.enterContext(patch.object(self.window, "_start_monitor"))
+        self.enterContext(patch.object(ui.QMessageBox, "information"))
+        self.addCleanup(api_client.dang_xuat)
+        window = self.window
+        start = window.man_bat_dau
+        self.assertFalse(window.vai_tro.nut_offline.isVisible())
+
+        def login(number):
+            token.json.return_value = dict(access_token=f"token{number}", refresh_token="qa",
+                                           expires_in=3600, user={"id": f"00000000-0000-4000-8000-{number:012}"})
+            api_client.dang_nhap("shared@example.invalid", "qa")
+            window.vao_lop([])
+            return window.lay_offline_store()
+
+        def seed(store, code):
+            store.replace_session_cache([CachedSession("101", "1", "2027-01-02", "08:00")])
+            store.replace_student_cache([CachedStudent("1", code, code, np.ones(512), MODEL_VERSION)])
+            store.record_attendance_by_code("101", code)
+
+        legacy = root / "DiemDanhBangKhuonMat" / "attendance.sqlite3"
+        seed(LocalAttendanceStore(legacy, key), "UNOWNED")
+        original = legacy.read_bytes()
+        a = login(1)
+        self.assertEqual(a.get_pending_attendance(), [])
+        seed(a, "A")
+        a.record_attendance_by_code("101", "A2")
+        started, resume = Event(), Event()
+        request = self.enterContext(patch.object(api_client.requests, "request"))
+        request.return_value.status_code = 200
+
+        def delayed(*args, **kwargs):
+            started.set()
+            resume.wait(3)
+            return request.return_value
+
+        request.side_effect = delayed
+        start.dong_bo_offline()
+        try:
+            _wait_until(started.is_set)
+            window._xoa_phien()
+            with self.assertRaises(RuntimeError):
+                window.lay_offline_store()
+            b = login(2)
+            self.assertNotEqual(a.database_path, b.database_path)
+            self.assertEqual(b.cache_summary(), dict(students=0, sessions=0, pending=0))
+            seed(b, "B")
+        finally:
+            resume.set()
+            _wait_until(lambda: not start.co_tac_vu_dang_chay())
+        self.assertEqual(request.call_count, 1)
+        self.assertEqual(request.call_args.kwargs["headers"]["Authorization"], "Bearer token1")
+        request.side_effect = None
+        start.dong_bo_offline()
+        _wait_until(lambda: not start.co_tac_vu_dang_chay())
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(request.call_args.kwargs["json"]["ma_sv"], "B")
+        self.assertEqual(b.cache_summary()["pending"], 0)
+        b.clear_biometric_cache()
+        restored = login(1)
+        self.assertEqual(restored.database_path, a.database_path)
+        self.assertEqual(restored.cache_summary(), dict(students=1, sessions=1, pending=2))
+        self.assertEqual(restored.get_cached_students()[0].ma_sv, "A")
+        os.environ["SUPABASE_URL"] = "https://two.invalid"
+        self.assertEqual(login(1).get_pending_attendance(), [])
+        self.assertEqual(legacy.read_bytes(), original)
+
     def test_dang_nhap_runs_off_main_thread_and_switches_screen(self):
         gate, tick = Event(), Event()
         threads = []
@@ -96,6 +292,71 @@ class ClientAsyncUiTests(unittest.TestCase):
         self.assertIs(self.window.stack.currentWidget(), self.window.vai_tro)
         self.assertIn("phân công lớp", self.window.vai_tro.error.text())
         self.assertTrue(self.window.vai_tro.submit.isEnabled())
+
+    def test_session_reply_cannot_refresh_expired_deadline_before_timer_tick(self):
+        release, entered = Event(), Event()
+
+        def delayed(*args):
+            entered.set()
+            release.wait(2)
+            return dict(sessions=[dict(id="old", current=True, recent=True, platform="Windows",
+                                       seen="2027-01-01T12:00:00+00:00")], events=[])
+
+        with patch.multiple(api_client, _access="qa", _refresh="r", _expires=float("inf")), \
+             patch.object(api_client, "devices", side_effect=delayed), patch.object(ui, "monotonic") as now:
+            now.return_value = 100
+            self.window._start_monitor()
+            _wait_until(entered.is_set)
+            now.return_value = 159.99
+            self.window._tick_session()
+            self.assertTrue(self.window._monitor.isActive())
+            now.return_value = 160
+            release.set()
+            _wait_until(lambda: self.window._device_worker is None)
+            self.assertIsNone(api_client.session_key())
+            self.assertFalse(self.window._deadline.isActive())
+            self.assertEqual(self.window.phien.devices.count(), 0)
+            self.assertIn("60 giây", self.window.vai_tro.error.text())
+
+    def test_unverified_session_list_never_extends_deadline(self):
+        with patch.multiple(api_client, _access="qa", _expires=float("inf")), \
+             patch.object(api_client, "devices", return_value=dict(sessions=[], events=[])), \
+             patch.object(ui, "monotonic") as now:
+            now.return_value = 100
+            self.window._start_monitor()
+            _wait_until(lambda: self.window._device_worker is None)
+            now.return_value = 155
+            self.window._tick_session()
+            _wait_until(lambda: self.window._device_worker is None)
+            self.assertEqual(self.window._last_verified, 100)
+            self.assertTrue(self.window._session_retry.isActive())
+            self.window.het_phien("QA")
+            self.assertFalse(self.window._session_retry.isActive())
+
+    def test_late_class_and_export_results_do_not_reach_other_account(self):
+        release = Event()
+        screen = self.window.man_bat_dau
+
+        def delayed(*args):
+            release.wait(2)
+            return [{"id": 1, "ten_lop": "Old"}]
+
+        with patch.object(api_client, "lay_danh_sach_lop", side_effect=delayed), \
+             patch.object(api_client, "chuyen_can", side_effect=delayed), \
+             patch.object(ui.QFileDialog, "getSaveFileName", return_value=("", "")) as save:
+            screen.combo_lop.blockSignals(True)
+            screen.combo_lop.addItem("Old", 1)
+            screen.combo_lop.blockSignals(False)
+            screen.xuat_chuyen_can()
+            screen.tai_danh_sach_lop()
+            self.window.het_phien("QA")
+            screen.combo_lop.blockSignals(True)
+            screen.combo_lop.addItem("New", 2)
+            screen.combo_lop.blockSignals(False)
+            release.set()
+            _wait_until(lambda: not screen.co_tac_vu_dang_chay())
+            save.assert_not_called()
+            self.assertEqual(screen.combo_lop.currentData(), 2)
 
     def test_session_check_recovery_and_prolonged_outage(self):
         item = dict(id="fake1234", platform="Windows", current=True, recent=True,
@@ -582,6 +843,7 @@ class ScanFeedbackTests(unittest.TestCase):
         send.assert_called_once_with(101, "dau_gio", "SV1")
         store.mark_attendance_synced.assert_not_called()
 
+    @patch.object(ui, "USE_MOCK", True)
     def test_offline_ui_cache_record_sync_and_clear_workflow(self):
         import tempfile
         from cryptography.fernet import Fernet

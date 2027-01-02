@@ -604,6 +604,69 @@ def diem_danh_ma_sv(payload: DiemDanhMaSVRequest, teacher: TeacherDep):
         conn.close()
 
 
+class PhucHoiRequest(DiemDanhMaSVRequest):
+    request_id: uuid.UUID
+    sinh_vien_id: int
+    mo_luc: str
+    chi_kiem_tra: bool
+
+
+@app.post("/api/v1/diem-danh/phuc-hoi")
+def dong_bo_phuc_hoi(payload: PhucHoiRequest, teacher: TeacherDep):
+    """A receipt is valid only for this request, class session, round and student."""
+    request_id = str(payload.request_id)
+    with _round_connection() as conn, conn.cursor() as cur:
+        teacher.require_session(cur, payload.ca_hoc_id)
+        cur.execute("""SELECT d.id, d.trang_thai, d.mo_luc, c.lop_id
+                       FROM DotDiemDanh d JOIN CaHoc c ON c.id=d.ca_hoc_id
+                       WHERE d.ca_hoc_id=%s AND d.loai=%s FOR SHARE OF d""",
+                    (payload.ca_hoc_id, payload.loai_dot))
+        dot = cur.fetchone()
+        if not dot:
+            raise HTTPException(409, "Không tìm thấy lượt đã phục hồi.")
+        dot_id, state, opened, lop_id = dot
+        cur.execute("""SELECT s.id FROM SinhVien s WHERE upper(s.ma_sv)=upper(%s)
+                       AND (s.lop_id=%s OR EXISTS (SELECT FROM LopHoc_SinhVien ls
+                           WHERE ls.lop_id=%s AND ls.sinh_vien_id=s.id)) FOR SHARE OF s""",
+                    (payload.ma_sv.strip(), lop_id, lop_id))
+        if cur.fetchall() != [(payload.sinh_vien_id,)]:
+            raise HTTPException(409, "Không xác minh được sinh viên trong lớp.")
+        key = (dot_id, payload.sinh_vien_id, request_id)
+
+        def receipt():
+            cur.execute("""SELECT request_id::text, trang_thai FROM HangChoDiemDanh
+                           WHERE dot_diem_danh_id=%s AND sinh_vien_id=%s""", key[:2])
+            row = cur.fetchone()
+            if not row:
+                return False
+            if row[0] != request_id or row[1] not in ("cho_xac_nhan", "chap_nhan"):
+                raise HTTPException(409, "Đã có bản ghi khác hoặc bản ghi bị từ chối. Cần đối soát.")
+            return True
+
+        result = dict(request_id=request_id, ca_hoc_id=payload.ca_hoc_id,
+                      loai_dot=payload.loai_dot, sinh_vien_id=payload.sinh_vien_id)
+        # A previous COMMIT may have succeeded even if the round has since closed.
+        if receipt():
+            return dict(result, trang_thai="da_nhan")
+        if state != "mo":
+            raise HTTPException(409, "Lượt đã đóng. Giữ bản ghi để đối soát.")
+        _kiem_tra_luot(payload.mo_luc, opened)
+        cur.execute("""SELECT CASE WHEN %s='dau_gio' THEN dau_gio ELSE cuoi_gio END
+                       FROM LichSuDiemDanh WHERE ca_hoc_id=%s AND sinh_vien_id=%s""",
+                    (payload.loai_dot, payload.ca_hoc_id, payload.sinh_vien_id))
+        if any(recorded for recorded, in cur.fetchall()):
+            raise HTTPException(409, "Sinh viên đã có lịch sử trong lượt này.")
+        if payload.chi_kiem_tra:
+            return dict(result, trang_thai="chua_nhan")
+        cur.execute("""INSERT INTO HangChoDiemDanh (dot_diem_danh_id, sinh_vien_id, request_id)
+                       VALUES (%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id""", key)
+        inserted = cur.fetchone() is not None
+        if not inserted and not receipt():
+            raise HTTPException(409, "Mã yêu cầu không khớp. Cần đối soát.")
+        conn.commit()
+        return dict(result, trang_thai="da_them" if inserted else "da_nhan")
+
+
 def _kiem_tra_luot(expected, opened):
     version = opened.isoformat() if opened else None
     if expected is not None and expected != version:
@@ -956,6 +1019,29 @@ def mo_dot_diem_danh(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"], teach
             raise HTTPException(409, "Đợt điểm danh đang mở")
         conn.commit()
         return {"id": row[0], "ca_hoc_id": ca_hoc_id, "loai": loai, "trang_thai": "mo"}
+
+
+@app.get("/api/v1/ca-hoc/{ca_hoc_id}/doi-soat")
+def doi_soat_ngoai_tuyen(ca_hoc_id: int, teacher: TeacherDep):
+    """Read the roster and both rounds together, without uploading legacy rows."""
+    with _round_connection() as conn, conn.cursor() as cur:
+        teacher.require_session(cur, ca_hoc_id)
+        cur.execute("SELECT lop_id, ngay, gio_bat_dau FROM CaHoc WHERE id=%s", (ca_hoc_id,))
+        lop, ngay, gio = cur.fetchone()
+        cur.execute("""
+            SELECT s.id, s.ma_sv, r.loai, d.trang_thai, d.mo_luc, h.id IS NOT NULL,
+                   CASE WHEN r.loai='dau_gio' THEN l.dau_gio ELSE l.cuoi_gio END
+            FROM SinhVien s CROSS JOIN (VALUES ('dau_gio'), ('cuoi_gio')) r(loai)
+            LEFT JOIN DotDiemDanh d ON d.ca_hoc_id=%s AND d.loai=r.loai
+            LEFT JOIN HangChoDiemDanh h ON h.dot_diem_danh_id=d.id AND h.sinh_vien_id=s.id
+            LEFT JOIN LichSuDiemDanh l ON l.ca_hoc_id=%s AND l.sinh_vien_id=s.id
+            WHERE s.lop_id=%s OR EXISTS (SELECT FROM LopHoc_SinhVien ls
+                WHERE ls.lop_id=%s AND ls.sinh_vien_id=s.id)
+        """, (ca_hoc_id, ca_hoc_id, lop, lop))
+        return dict(ca_hoc_id=ca_hoc_id, lop_id=lop, ngay=str(ngay), gio_bat_dau=str(gio),
+                    rows=[dict(id=sid, ma_sv=code, loai_dot=kind, mo_luc=opened.isoformat() if state == "mo" else None,
+                               hang_cho=queued, lich_su=bool(recorded))
+                          for sid, code, kind, state, opened, queued, recorded in cur.fetchall()])
 
 
 @app.get("/api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh/{loai}/hang-cho")

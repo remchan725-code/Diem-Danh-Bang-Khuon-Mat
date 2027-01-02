@@ -1,12 +1,14 @@
 import csv
+import offline_recovery
+from sync_exceptions import ExceptionDialog, reconcile
 import os
 import sys
 from datetime import datetime
 from time import monotonic
-from api_client import RoundConflict, RoundOutcomeUnknown, SessionEnded
+from api_client import RoundConflict, RoundOutcomeUnknown, SessionChanged, SessionEnded, bind_session
 from read_retry import ReadBackoff
 from PyQt6.QtWidgets import (
-    QApplication, QMainWindow, QStackedWidget, QWidget, QVBoxLayout, QDialog, QListWidget,
+    QApplication, QMainWindow, QStackedWidget, QWidget, QVBoxLayout, QDialog, QListWidget, QInputDialog,
     QLabel, QPushButton, QComboBox, QTableWidget, QTableWidgetItem,
     QMessageBox, QGroupBox, QHBoxLayout, QLineEdit, QFileDialog, QAbstractItemView,
 )
@@ -37,6 +39,7 @@ from local_attendance_core import (
     LocalAttendanceStore,
     MODEL_VERSION,
     default_database_path,
+    sync_error_message,
     sync_pending_attendance,
 )
 
@@ -111,9 +114,9 @@ def phan_loai_phan_hoi_quet(
 class ApiTaskWorker(QThread):
     """Chạy lời gọi mạng/API trên luồng nền để không làm đơ giao diện PyQt6."""
 
-    def __init__(self, parent, fn, *args, **kwargs):
+    def __init__(self, parent, fn, *args, creates_session=False, **kwargs):
         super().__init__(parent)
-        self._fn = fn
+        self._fn = fn if creates_session else bind_session(fn)
         self._args = args
         self._kwargs = kwargs
         self.result = None
@@ -154,6 +157,7 @@ class ManHinhBatDauCa(QWidget):
         self._offline_mode_only = False
         self.offline_store_getter = None
         self._ca_request_seq = 0
+        self._session_generation = 0
         layout = QVBoxLayout(self)
 
         layout.addWidget(QLabel("Chọn lớp"))
@@ -184,7 +188,7 @@ class ManHinhBatDauCa(QWidget):
         self.nhan_trang_thai = QLabel("")
         layout.addWidget(self.nhan_trang_thai)
 
-        hop_offline = QGroupBox("Chế độ ngoại tuyến (SQLite mã hóa)")
+        hop_offline = QGroupBox("Ngoại tuyến · Kho riêng của tài khoản (mẫu khuôn mặt được mã hóa)")
         bo_cuc_offline = QVBoxLayout(hop_offline)
         self.nhan_offline = QLabel("Chưa kiểm tra bộ nhớ đệm ngoại tuyến.")
         self.nhan_offline.setWordWrap(True)
@@ -205,10 +209,21 @@ class ManHinhBatDauCa(QWidget):
         self.nut_dong_bo_offline.clicked.connect(self.dong_bo_offline)
         hang_off_2.addWidget(self.nut_dong_bo_offline)
 
-        self.nut_xoa_cache = QPushButton("Xóa cache trên máy")
+        self.nut_xoa_cache = QPushButton("Xóa cache của tôi")
         self.nut_xoa_cache.clicked.connect(self.xoa_cache_offline)
         hang_off_2.addWidget(self.nut_xoa_cache)
         bo_cuc_offline.addLayout(hang_off_2)
+        self.nut_doi_soat = QPushButton("Đối soát dữ liệu cũ của ca đã chọn")
+        self.nut_doi_soat.setVisible(not USE_MOCK)
+        self.nut_doi_soat.clicked.connect(self.doi_soat_cu)
+        self._review_dialog = None
+        review_buttons = QHBoxLayout()
+        review_buttons.addWidget(self.nut_doi_soat)
+        self.nut_ngoai_le = QPushButton("Ngoại lệ và nhật ký")
+        self.nut_ngoai_le.setVisible(not USE_MOCK)
+        self.nut_ngoai_le.clicked.connect(self.mo_ngoai_le)
+        review_buttons.addWidget(self.nut_ngoai_le)
+        bo_cuc_offline.addLayout(review_buttons)
         layout.addWidget(hop_offline)
 
         layout.addWidget(QLabel(
@@ -227,6 +242,9 @@ class ManHinhBatDauCa(QWidget):
 
     def huy_yeu_cau_cho(self):
         self._ca_request_seq += 1
+        self._session_generation += 1
+        if self._review_dialog:
+            self._review_dialog.reject()
 
     def nap_danh_sach_lop(self, danh_sach: list):
         self._offline_mode_only = False
@@ -261,7 +279,7 @@ class ManHinhBatDauCa(QWidget):
         store = self._lay_store_offline(bao_loi=False)
         if store is None:
             self.nhan_offline.setText(
-                "Chưa cấu hình LOCAL_FERNET_KEY (cần thiết lập biến môi trường để dùng SQLite ngoại tuyến)."
+                "Không mở được kho riêng. Kiểm tra phiên giảng viên và LOCAL_FERNET_KEY."
             )
             self.nut_dong_bo_offline.setText("Đồng bộ bản ghi chờ")
             return
@@ -348,6 +366,7 @@ class ManHinhBatDauCa(QWidget):
             return payload
 
         worker = ApiTaskWorker(self, thuc_hien)
+        generation = self._session_generation
         self._offline_worker = worker
         self._tac_vu_dang_chay.add(worker)
 
@@ -360,6 +379,8 @@ class ManHinhBatDauCa(QWidget):
             worker.deleteLater()
             if getattr(self.window(), "_cho_dong", False):
                 _thong_bao_dong_neu_cho(self)
+                return
+            if generation != self._session_generation:
                 return
             self.cap_nhat_trang_thai_offline()
             if worker.error is not None:
@@ -396,6 +417,127 @@ class ManHinhBatDauCa(QWidget):
             camera_id if use_camera else None,
         )
 
+    def doi_soat_cu(self):
+        if USE_MOCK or self._offline_worker is not None:
+            return
+        ca = self.combo_ca.currentData()
+        if ca is None:
+            QMessageBox.information(self, "Đối soát", "Hãy chọn ca học trước.")
+            return
+        store = self._lay_store_offline()
+        scope = api_client.offline_scope()
+        if not store or not scope:
+            return
+        generation = self._session_generation
+
+        def run(selected=None):
+            def task():
+                snapshot = api_client.doi_soat_ngoai_tuyen(int(ca))
+                if selected is None:
+                    return offline_recovery.review(store, scope, int(ca), snapshot)
+                offline_recovery.restore(store, scope, selected, snapshot, api_client.offline_scope)
+
+            worker = ApiTaskWorker(self, task)
+            self._offline_worker = worker
+            self._tac_vu_dang_chay.add(worker)
+            self.nut_doi_soat.setEnabled(False)
+            self.nhan_trang_thai.setText("Đang kiểm tra phân công và bản ghi của ca…")
+
+            def done():
+                self._tac_vu_dang_chay.discard(worker)
+                self._offline_worker = None
+                self.nut_doi_soat.setEnabled(True)
+                worker.deleteLater()
+                if getattr(self.window(), "_cho_dong", False):
+                    _thong_bao_dong_neu_cho(self)
+                    return
+                if generation != self._session_generation or _kiem_tra_phien(self, worker.error):
+                    return
+                self.nhan_trang_thai.clear()
+                if scope != api_client.offline_scope():
+                    return
+                if worker.error:
+                    msg = str(worker.error) if isinstance(worker.error, ValueError) else (
+                        "Kiểm tra kết nối, phiên bản máy chủ và tệp SQLite. Tệp gốc vẫn được giữ nguyên.")
+                    QMessageBox.warning(self, "Không thể đối soát", msg)
+                    return
+                if selected:
+                    self.cap_nhat_trang_thai_offline()
+                    QMessageBox.information(self, "Đã phục hồi", "Đã thêm một bản ghi vào kho riêng. "
+                                            "Chưa gửi lên máy chủ. Hãy kiểm tra trước khi đồng bộ.")
+                    return
+                if ca != self.combo_ca.currentData():
+                    return
+                choices, blocked = worker.result
+                summary = "\n".join(f"{reason}: {count}" for reason, count in blocked.items())
+                if not choices:
+                    QMessageBox.information(self, "Không có bản ghi có thể phục hồi",
+                                            summary or "Không có bản ghi chờ của ca này trong tệp cũ.")
+                    return
+                dialog = self._review_dialog = QInputDialog(self)
+                dialog.setWindowTitle(f"Đối soát ca #{ca} · {len(choices)} bản ghi có thể chọn")
+                dialog.setLabelText((summary + "\n" if summary else "") +
+                                    "Chỉ chọn bản ghi bạn đã tạo. Xác nhận sẽ sao chép vào kho riêng, "
+                                    "giữ nguyên tệp gốc và chưa gửi lên máy chủ.")
+                labels = [f"{i}. {row.code} · {'Đầu giờ' if row.kind == 'dau_gio' else 'Cuối giờ'} · "
+                          f"{row.timestamp}" for i, row in enumerate(choices, 1)]
+                dialog.setComboBoxItems(labels)
+                dialog.setComboBoxEditable(False)
+                dialog.setOkButtonText("Xác nhận bản ghi của tôi")
+                dialog.setCancelButtonText("Hủy")
+                accepted = dialog.exec()
+                self._review_dialog = None
+                dialog.deleteLater()
+                if (accepted and generation == self._session_generation and ca == self.combo_ca.currentData()
+                        and self._lay_store_offline(False) is store and api_client.offline_scope() == scope):
+                    run(choices[labels.index(dialog.textValue())])
+
+            worker.finished.connect(done)
+            worker.start()
+
+        run()
+
+    def mo_ngoai_le(self):
+        if USE_MOCK or self._offline_worker or self._review_dialog:
+            return
+        store = self._lay_store_offline()
+        scope = api_client.offline_scope()
+        if not store or not scope:
+            return
+
+        def current():
+            return scope == api_client.offline_scope() and self._lay_store_offline(False) is store
+
+        dialog = self._review_dialog = ExceptionDialog(self, store, self._kiem_tra_ngoai_le, current)
+        def closed():
+            self._review_dialog = None
+            if current():
+                self.cap_nhat_trang_thai_offline()
+            dialog.deleteLater()
+        dialog.finished.connect(closed)
+        dialog.open()
+
+    def _kiem_tra_ngoai_le(self, dialog, row, retry, reason):
+        worker = ApiTaskWorker(self, reconcile, row, retry)
+        self._offline_worker = worker
+        self._tac_vu_dang_chay.add(worker)
+        def done():
+            self._tac_vu_dang_chay.discard(worker)
+            self._offline_worker = None
+            worker.deleteLater()
+            if getattr(self.window(), "_cho_dong", False):
+                _thong_bao_dong_neu_cho(self)
+                return
+            if _kiem_tra_phien(self, worker.error) or self._review_dialog is not dialog:
+                return
+            if worker.error:
+                detail, synced = sync_error_message(worker.error), False
+            else:
+                detail, synced = worker.result
+            dialog.finish(row, "Gửi lại" if retry else "Kiểm tra", detail, reason, synced=synced)
+        worker.finished.connect(done)
+        worker.start()
+
     def dong_bo_offline(self):
         if self._offline_worker is not None:
             return
@@ -408,7 +550,10 @@ class ManHinhBatDauCa(QWidget):
         self.nut_dong_bo_offline.setEnabled(False)
         self.nhan_trang_thai.setText("Đang đồng bộ bản ghi ngoại tuyến vào hàng chờ…")
         worker = ApiTaskWorker(self, sync_pending_attendance, store, api_client.gui_ma_sv,
-                               stop_on=(SessionEnded,))
+                               recover_fn=getattr(api_client, "dong_bo_phuc_hoi", None),
+                               recheck_fn=None if USE_MOCK else reconcile,
+                               stop_on=(SessionEnded, SessionChanged))
+        generation = self._session_generation
         self._offline_worker = worker
         self._tac_vu_dang_chay.add(worker)
 
@@ -422,6 +567,8 @@ class ManHinhBatDauCa(QWidget):
             if getattr(self.window(), "_cho_dong", False):
                 _thong_bao_dong_neu_cho(self)
                 return
+            if generation != self._session_generation:
+                return
             self.cap_nhat_trang_thai_offline()
             if worker.error is not None:
                 if not _kiem_tra_phien(self, worker.error):
@@ -429,11 +576,12 @@ class ManHinhBatDauCa(QWidget):
                 return
             kq = worker.result
             chi_tiet = (
-                f"Đã đẩy {kq['thanh_cong']}/{kq['tong']} bản ghi vào Hàng chờ điểm danh.\n"
-                f"Còn chờ đồng bộ: {kq['con_cho']}."
+                f"Đã xác nhận đồng bộ {kq['thanh_cong']}/{kq['tong']} bản ghi.\n"
+                f"Trong đó, máy chủ đã nhận trước {kq['da_nhan_truoc']} bản ghi phục hồi.\n"
+                f"Còn chờ đồng bộ: {kq['con_cho']} (tạm giữ: {kq['tam_giu']})."
             )
             if kq["loi"]:
-                chi_tiet += "\n\nCác mục cần kiểm tra (nhớ mở lượt đầu/cuối giờ trước khi đồng bộ):\n" + "\n".join(kq["loi"][:10])
+                chi_tiet += "\n\nMở Ngoại lệ và nhật ký để đối soát từng dòng:\n" + "\n".join(kq["loi"][:10])
                 QMessageBox.warning(self, "Đồng bộ hoàn tất một phần", chi_tiet)
             else:
                 chi_tiet += "\n\nLưu ý: Vào màn điểm danh để giảng viên xem hàng chờ và xác nhận chốt lượt."
@@ -450,17 +598,18 @@ class ManHinhBatDauCa(QWidget):
         if info["sessions"] == 0 and info["students"] == 0:
             QMessageBox.information(self, "Xóa cache", "Không có cache lớp/mẫu khuôn mặt nào trên máy.")
             return
+        generation = self._session_generation
         ans = QMessageBox.question(
             self,
-            "Xóa cache khuôn mặt trên máy",
+            "Xóa cache của tài khoản hiện tại",
             f"Xóa {info['sessions']} ca học và {info['students']} mẫu khuôn mặt mã hóa khỏi thiết bị này?\n"
             f"(Giữ nguyên {info['pending']} bản ghi điểm danh đang chờ đồng bộ.)",
         )
-        if ans != QMessageBox.StandardButton.Yes:
+        if ans != QMessageBox.StandardButton.Yes or generation != self._session_generation:
             return
         store.clear_biometric_cache()
         self.cap_nhat_trang_thai_offline()
-        QMessageBox.information(self, "Đã xóa cache", "Đã xóa sạch mẫu khuôn mặt và danh sách ca tạm trên máy.")
+        QMessageBox.information(self, "Đã xóa cache", "Đã xóa mẫu khuôn mặt và danh sách ca tạm của tài khoản này.")
 
     def xuat_chuyen_can(self):
         if self._export_worker is not None:
@@ -471,6 +620,7 @@ class ManHinhBatDauCa(QWidget):
         self.bao_cao.setEnabled(False)
         self.nhan_trang_thai.setText("Đang tải dữ liệu chuyên cần…")
         worker = ApiTaskWorker(self, api_client.chuyen_can, lop_id)
+        generation = self._session_generation
         self._export_worker = worker
         self._tac_vu_dang_chay.add(worker)
 
@@ -484,7 +634,7 @@ class ManHinhBatDauCa(QWidget):
             if getattr(self.window(), "_cho_dong", False):
                 _thong_bao_dong_neu_cho(self)
                 return
-            if _kiem_tra_phien(self, worker.error):
+            if generation != self._session_generation or _kiem_tra_phien(self, worker.error):
                 return
             if worker.error is not None:
                 QMessageBox.warning(self, "Không thể xuất chuyên cần", str(worker.error))
@@ -494,7 +644,7 @@ class ManHinhBatDauCa(QWidget):
                 QMessageBox.information(self, "Chuyên cần", "Lớp chưa có kết quả đã chốt.")
                 return
             path, _ = QFileDialog.getSaveFileName(self, "Xuất chuyên cần", f"lop_{lop_id}.csv", "CSV (*.csv)")
-            if not path:
+            if not path or generation != self._session_generation:
                 return
             try:
                 with open(path, "w", encoding="utf-8-sig", newline="") as file:
@@ -539,6 +689,7 @@ class ManHinhBatDauCa(QWidget):
         self.nut_bat_dau.setEnabled(False)
         self.nhan_trang_thai.setText("Đang tải danh sách lớp…")
         worker = ApiTaskWorker(self, api_client.lay_danh_sach_lop)
+        generation = self._session_generation
         self._lop_worker = worker
         self._tac_vu_dang_chay.add(worker)
 
@@ -553,7 +704,7 @@ class ManHinhBatDauCa(QWidget):
             if getattr(self.window(), "_cho_dong", False):
                 _thong_bao_dong_neu_cho(self)
                 return
-            if _kiem_tra_phien(self, worker.error):
+            if generation != self._session_generation or _kiem_tra_phien(self, worker.error):
                 return
             if worker.error is not None:
                 self.combo_lop.blockSignals(True)
@@ -637,13 +788,14 @@ class GuiMaWorker(QThread):
     def __init__(self, parent, ca_hoc_id, loai_dot, ma_sv, mo_luc):
         super().__init__(parent)
         self.args = (ca_hoc_id, loai_dot, ma_sv, mo_luc)
+        self._send = bind_session(api_client.gui_ma_sv)
         self.error = None
         self.success = False
         self.message = ""
 
     def run(self):
         try:
-            result = api_client.gui_ma_sv(*self.args)
+            result = self._send(*self.args)
             label = "Đã có trong hàng chờ" if result["da_co_trong_hang_cho"] else "Đã vào hàng chờ"
             self.message = f"{label}: {result['ho_ten']}"
             self.success = True
@@ -996,7 +1148,7 @@ class ManHinhDiemDanhLive(QWidget):
 
             self._chay_hanh_dong_dot(
                 "Đang lưu mã điểm danh vào SQLite…",
-                lambda: self.offline_store.record_attendance_by_code(ca_id, ma_sv, loai_dot=loai),
+                lambda store=self.offline_store: store.record_attendance_by_code(ca_id, ma_sv, loai_dot=loai),
                 ghi_xong,
                 "Không lưu được bản ghi ngoại tuyến",
             )
@@ -1145,7 +1297,7 @@ class ManHinhDiemDanhLive(QWidget):
 
             self._chay_hanh_dong_dot(
                 "Đang đọc bản ghi cục bộ…",
-                lambda: self.offline_store.get_attendance(ca_id, loai_dot=loai),
+                lambda store=self.offline_store: store.get_attendance(ca_id, loai_dot=loai),
                 hien_cuc_bo,
                 "Không đọc được SQLite cục bộ",
             )
@@ -1459,7 +1611,7 @@ class ManHinhVaiTro(QWidget):
                     api_client.dang_xuat()
                 raise
 
-        worker = ApiTaskWorker(self, thuc_hien_dang_nhap)
+        worker = ApiTaskWorker(self, thuc_hien_dang_nhap, creates_session=True)
         self._login_worker = worker
 
         def xong():
@@ -1567,8 +1719,9 @@ class CuaSoChinh(QMainWindow):
         self.stack = QStackedWidget()
         self.setCentralWidget(self.stack)
         self._offline_store = None
+        self._offline_scope = None
 
-        self.vai_tro = ManHinhVaiTro(self.vao_lop, vao_offline=self.vao_che_do_offline)
+        self.vai_tro = ManHinhVaiTro(self.vao_lop, vao_offline=self.vao_che_do_offline if USE_MOCK else None)
         self.stack.addWidget(self.vai_tro)
         self.man_bat_dau = ManHinhBatDauCa(self.chuyen_man_hinh, debug=self.debug)
         self.man_bat_dau.offline_store_getter = self.lay_offline_store
@@ -1589,6 +1742,10 @@ class CuaSoChinh(QMainWindow):
         self._monitor = QTimer(self)
         self._monitor.setInterval(1000)
         self._monitor.timeout.connect(self._tick_session)
+        self._deadline = QTimer(self)
+        self._deadline.setSingleShot(True)
+        self._deadline.setTimerType(Qt.TimerType.PreciseTimer)
+        self._deadline.timeout.connect(self._tick_session)
         self._session_backoff = ReadBackoff()
         self._session_retry_at = 0
         self._session_retry = QTimer(self)
@@ -1613,23 +1770,33 @@ class CuaSoChinh(QMainWindow):
 
     def _start_monitor(self):
         if not USE_MOCK and hasattr(api_client, "session_key") and api_client.session_key() and not self._monitor.isActive():
-            self._last_verified = monotonic()
+            self._mark_verified()
             self._last_check = 0
             self._session_backoff.reset()
             self._session_retry_at = 0
             self._monitor.start()
             self.tai_phien()
 
-    def _tick_session(self):
-        now = monotonic()
-        if now - self._last_verified >= 60:
+    def _mark_verified(self):
+        self._last_verified = monotonic()
+        self._deadline.start(60_000)
+
+    def _session_expired(self):
+        if self._monitor.isActive() and monotonic() - self._last_verified >= 60:
             self.het_phien("Không xác minh được phiên trong 60 giây. Vui lòng đăng nhập lại.")
-        elif now >= (self._session_retry_at or self._last_check + 15):
+            return True
+        return False
+
+    def _tick_session(self):
+        if not self._monitor.isActive() or self._session_expired():
+            return
+        now = monotonic()
+        if now >= (self._session_retry_at or self._last_check + 15):
             self.tai_phien()
 
     def tai_phien(self, target=None):
         key = api_client.session_key()
-        if not key or self._device_worker or self._cho_dong:
+        if not key or self._device_worker or self._cho_dong or self._session_expired():
             return
         if not target and monotonic() < self._session_retry_at:
             return
@@ -1648,7 +1815,12 @@ class CuaSoChinh(QMainWindow):
                 return
             if _kiem_tra_phien(self, worker.error) or key != api_client.session_key():
                 return
+            # A queued reply can reach Qt before a delayed timer event.
+            if self._session_expired():
+                return
             try:
+                if sum(item["current"] is True for item in worker.result["sessions"]) != 1:
+                    raise ValueError("Không xác định được phiên hiện tại")
                 recent = self.phien.display(worker.result)
             except (TypeError, ValueError, KeyError, AttributeError):
                 delay = self._session_backoff.delay_ms(worker.error)
@@ -1658,7 +1830,7 @@ class CuaSoChinh(QMainWindow):
                 self.phien.summary.setText(f"Chưa xác minh được phiên. Thử lại sau {(delay + 999) // 1000} giây.")
                 self._session_caption("Chưa xác minh được phiên · Tải lại")
                 return
-            self._last_verified = monotonic()
+            self._mark_verified()
             self._session_retry.stop()
             self._session_backoff.reset()
             self._session_retry_at = 0
@@ -1678,6 +1850,9 @@ class CuaSoChinh(QMainWindow):
             self.close()
 
     def vao_lop(self, danh_sach_lop=None):
+        if not USE_MOCK:
+            self._offline_store = None
+            self._offline_scope = api_client.offline_scope()
         self._start_monitor()
         if danh_sach_lop is not None:
             self.man_bat_dau.nap_danh_sach_lop(danh_sach_lop)
@@ -1722,7 +1897,13 @@ class CuaSoChinh(QMainWindow):
             worker.start()
 
     def _xoa_phien(self):
+        self._offline_store = None
+        self._offline_scope = None
+        self.man_bat_dau.nhan_offline.clear()
+        self.man_bat_dau.nhan_trang_thai.clear()
+        self.man_bat_dau.nut_dong_bo_offline.setText("Đồng bộ bản ghi chờ")
         self._monitor.stop()
+        self._deadline.stop()
         self._session_retry.stop()
         self.phien.close()
         self.phien.reset()
@@ -1744,6 +1925,12 @@ class CuaSoChinh(QMainWindow):
         self.stack.setCurrentWidget(self.vai_tro)
 
     def lay_offline_store(self) -> LocalAttendanceStore:
+        owner = "demo"
+        if not USE_MOCK:
+            scope = self._offline_scope
+            if not scope or scope != api_client.offline_scope() or self._session_expired():
+                raise RuntimeError("Hãy đăng nhập giảng viên để mở kho ngoại tuyến của bạn.")
+            owner = scope[1]
         if self._offline_store is not None:
             return self._offline_store
         key = os.getenv("LOCAL_FERNET_KEY")
@@ -1751,7 +1938,7 @@ class CuaSoChinh(QMainWindow):
             from cryptography.fernet import Fernet
             key = Fernet.generate_key()
         self._offline_store = LocalAttendanceStore(
-            database_path=default_database_path(mock=USE_MOCK),
+            database_path=default_database_path(owner=owner),
             encryption_key=key,
         )
         return self._offline_store
@@ -1806,6 +1993,7 @@ class CuaSoChinh(QMainWindow):
 
     def closeEvent(self, event):
         self._monitor.stop()
+        self._deadline.stop()
         self._session_retry.stop()
         self.man_diem_danh.dung_dong_bo()
         if self._co_tac_vu_dang_chay():

@@ -1,18 +1,22 @@
 import requests
 import os
 import sys
+from contextvars import ContextVar
 from threading import Lock
 from time import monotonic, sleep
 from read_retry import ReadBackoff, ReadUnavailable, retry_after
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
+from hashlib import sha256
  
 BASE_URL = os.getenv("BACKEND_API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
 
 _lock = Lock()
 _scan_session = uuid4().hex
+_task_session = ContextVar("faceid_task_session", default=None)
 _access = _refresh = None
+_owner = None
 _expires = 0
 _platform = {"win32": "Windows", "darwin": "macOS", "linux": "Linux"}.get(sys.platform, "Other")
 
@@ -28,13 +32,14 @@ class SessionEnded(RuntimeError):
 
 
 def _clear_credentials():
-    global _access, _refresh, _expires
+    global _access, _refresh, _expires, _owner
+    _owner = None
     _access = _refresh = None
     _expires = 0
 
 
 def _token(grant, payload):
-    global _access, _refresh, _expires
+    global _access, _refresh, _expires, _owner
     url = os.getenv("SUPABASE_URL", "").rstrip("/")
     key = os.getenv("SUPABASE_PUBLISHABLE_KEY")
     if not url.startswith("https://") or not key:
@@ -55,7 +60,18 @@ def _token(grant, payload):
         access, refresh = data["access_token"], data["refresh_token"]
         if not all(isinstance(value, str) and value for value in (access, refresh)):
             raise ValueError
+        # Only the Auth response can select an offline store. Never use typed email.
+        user = data.get("user")
+        try:
+            uid = UUID(str(user.get("id"))) if isinstance(user, dict) else None
+        except ValueError:
+            uid = None
+        owner = sha256(f"{url}\n{uid}".encode()).hexdigest() if uid and uid.int else None
+        if grant == "refresh_token" and owner != _owner:
+            _clear_credentials()
+            raise SessionEnded(401)
         _expires = monotonic() + int(data["expires_in"]) - 60
+        _owner = owner
         _access, _refresh = access, refresh
     except (requests.RequestException, ValueError, TypeError, KeyError):
         raise RuntimeError("Không thể kết nối dịch vụ xác thực") from None
@@ -97,6 +113,27 @@ class ScanBusy(RuntimeError):
 
 def session_key():
     return _scan_session if _access else None
+
+
+def offline_scope():
+    return (_scan_session, _owner) if _access and _owner else None
+
+
+class SessionChanged(RuntimeError):
+    """An old task must stop without ending the new login."""
+
+
+def bind_session(fn):
+    """Pin all requests in one background task, including offline batches."""
+    key = _scan_session
+
+    def run(*args, **kwargs):
+        token = _task_session.set(key)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _task_session.reset(token)
+    return run
 
 
 def logout_request():
@@ -144,8 +181,10 @@ def _request(method, url, expected=None, **kwargs):
     if target.scheme != "https" and target.hostname not in ("localhost", "127.0.0.1", "::1"):
         raise ValueError("Backend ngoài máy local phải dùng HTTPS")
     with _lock:
+        if _task_session.get() not in (None, _scan_session):
+            raise SessionChanged("Tác vụ thuộc phiên đăng nhập cũ")
         if expected is not None and expected != _scan_session:
-            raise RuntimeError("Phiên đăng nhập đã thay đổi")
+            raise SessionChanged("Phiên đăng nhập đã thay đổi")
         if not _access:
             raise SessionEnded(401)
         if monotonic() >= _expires:
@@ -164,7 +203,7 @@ def _request(method, url, expected=None, **kwargs):
         raise
     with _lock:
         if session != _scan_session or not _access:
-            raise RuntimeError("Yêu cầu thuộc phiên đăng nhập cũ")
+            raise SessionChanged("Yêu cầu thuộc phiên đăng nhập cũ")
         if response.status_code in (401, 403):
             if response.status_code == 401 and access != _access:
                 raise RuntimeError("Phiên vừa được làm mới. Vui lòng kiểm tra lại trạng thái.")
@@ -198,6 +237,12 @@ def lay_danh_sach_ca(lop_id: int) -> list:
     return r.json()
  
  
+def doi_soat_ngoai_tuyen(ca_hoc_id: int) -> dict:
+    r = _api("GET", f"{BASE_URL}/api/v1/ca-hoc/{ca_hoc_id}/doi-soat", timeout=5)
+    r.raise_for_status()
+    return r.json()
+
+
 def lay_trang_thai_ca(ca_hoc_id: int) -> dict:
     r = _api("GET", f"{BASE_URL}/api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh", timeout=5)
     r.raise_for_status()
@@ -213,6 +258,40 @@ def goi_diem_danh(ca_hoc_id: int, frame_base64: str, loai_dot: str = "dau_gio", 
     )
     r.raise_for_status()
     return r.json()
+
+
+def dong_bo_phuc_hoi(row: dict, *, check_only=False) -> str:
+    """Check before writing. On ambiguous delivery only request a receipt."""
+    key = dict(request_id=row["request_id"], ca_hoc_id=int(row["ca_hoc_id"]),
+               loai_dot=row["loai_dot"], sinh_vien_id=row["recovered_student"])
+    url = f"{BASE_URL}/api/v1/diem-danh/phuc-hoi"
+
+    def call(check):
+        payload = dict(key, ma_sv=row["ma_sv"], mo_luc=row["recovered_opened"], chi_kiem_tra=check)
+        response = _api("POST", url, json=payload, timeout=5)
+        response.raise_for_status()
+        receipt = response.json()
+        allowed = ("da_nhan", "chua_nhan") if check else ("da_nhan", "da_them")
+        if (response.status_code != 200 or not isinstance(receipt, dict)
+                or any(receipt.get(k) != v for k, v in key.items())
+                or receipt.get("trang_thai") not in allowed):
+            raise ValueError("Phản hồi không khớp bản ghi phục hồi.")
+        return receipt["trang_thai"]
+
+    if call(True) == "da_nhan":
+        return "da_nhan"
+    if check_only:
+        return "chua_nhan"
+    try:
+        return call(False)
+    except (SessionEnded, SessionChanged):
+        raise
+    except (requests.RequestException, RuntimeError) as exc:
+        if isinstance(exc, requests.HTTPError) and exc.response is not None and 400 <= exc.response.status_code < 500:
+            raise
+        if call(True) == "da_nhan":
+            return "da_nhan"
+        raise ValueError("Chưa xác nhận được kết quả. Bản ghi vẫn chờ đồng bộ.") from exc
 
 
 def gui_ma_sv(ca_hoc_id: int, loai_dot: str, ma_sv: str, mo_luc=None) -> dict:

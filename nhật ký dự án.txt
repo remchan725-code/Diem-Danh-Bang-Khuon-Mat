@@ -847,3 +847,33 @@ Tệp đo không ghi giờ bấm nút, người tham gia, khoảng cách, màn h
 - Tổng 40/40 lượt phục hồi, 56 GET thử lại. P95 tính từ lúc máy chủ sẵn sàng trong hai lần chạy là 3,542 và 4,172 giây. Lần 2 đo thêm P95 từ yêu cầu lỗi đầu tiên 10,680 giây, lâu nhất 11,105 giây. Số liệu từng chu kỳ và giới hạn phép đo trong docs/benchmarks/tai-hon-hop.md.
 - Đối chiếu đợt, hàng chờ, lịch sử và nhật ký sau từng chu kỳ đều khớp. Đổi ca khi chưa nhận kết quả chốt và đăng xuất khi chưa nhận kết quả mở không làm phát lại lệnh ghi. Đăng nhập lại thấy đúng lượt cuối giờ. Đạt thêm 6 kiểm thử test_read_retry.py và 21 kiểm thử test_client_ui_and_mock.py. Giữ các thay đổi Mục 11.17, chưa commit, push hoặc triển khai.
 - Đề xuất Mục 11.19 kiểm thử mất kết nối kéo dài qua mốc 60 giây xác minh phiên, kể cả khi máy chủ thu hồi quyền lúc thiết bị ngoại tuyến. Kiểm tra dữ liệu chờ, phản hồi muộn và đăng nhập lại bằng tài khoản khác.
+
+02/01/2027 – Mục 11.19 – Bảo mật và phục hồi phiên khi mất kết nối kéo dài
+- FaceID-Client kiểm tra hạn 60 giây kể từ lần xác minh thành công cuối, kể cả khi phản hồi đến muộn. Yêu cầu đúng một phiên hiện tại. Tác vụ nền gắn với phiên lúc tạo để tránh dùng tài khoản mới hoặc đăng xuất nhầm khi phiên cũ trả 403. Bỏ kết quả cũ khi tải lớp, xuất báo cáo và đồng bộ.
+- Hai lần thử gián đoạn 61,01 giây bằng HTTP 503 với dữ liệu giả và Docker tạm đều đạt. Máy A đăng xuất sau 60,021 và 60,108 giây từ lần xác minh cuối. Máy B kết nối lại sau khi bị gỡ phân công, nhận 403 và đăng xuất. Đăng nhập bằng giảng viên khác chỉ thấy lớp 2. Ca 1 còn đúng một dòng chờ trên máy chủ, không ghi trùng.
+- Đạt 3 kiểm thử sinh trắc học, 12 kiểm thử giảng viên, 3 kịch bản mạng (-NetworkSync), 24 kiểm thử giao diện và 9 kiểm thử gửi lại. Đã chạy lại -LongOutage sau khi bổ sung bảo vệ tác vụ. Xem docs/benchmarks/tai-hon-hop.md. Không dùng camera, không thay đổi Cloud hoặc triển khai. Đăng xuất cục bộ không thu hồi phiên Supabase Auth từ xa.
+- Đề xuất Mục 11.20 tách bộ nhớ đệm và hàng chờ SQLite ngoại tuyến theo giảng viên khi dùng chung tài khoản hệ điều hành. Giữ riêng bản ghi cũ chưa rõ chủ sở hữu, không tự gán hoặc tự gửi. Kiểm thử đổi người dùng khi còn dữ liệu chờ và khi đồng bộ dở dang.
+
+02/01/2027 – Mục 11.20 – Cô lập dữ liệu ngoại tuyến theo tài khoản giảng viên
+- FaceID-Client tách SQLite theo dự án Supabase và UUID Auth. Đăng nhập trực tuyến rồi tải lại cache lớp khi dùng lần đầu. Kho riêng chỉ mở trong phiên hợp lệ, đăng xuất bỏ tham chiếu, đăng nhập lại đúng tài khoản khôi phục hàng chờ. Demo dùng kho riêng. Giữ mốc 60 giây của Mục 11.19.
+- Tệp attendance.sqlite3 chung cũ giữ nguyên, không tự gán hoặc gửi. Cô lập ở tầng ứng dụng, chưa ngăn truy cập trực tiếp qua Windows. Chỉ vector được mã hóa bằng LOCAL_FERNET_KEY.
+- 62 kiểm thử đạt gồm 25 giao diện, 12 SQLite và AI cục bộ, 10 thử lại và phiên, 3 bảo mật và 12 giảng viên. Kiểm tra đổi tài khoản giữa lúc gửi, xóa cache riêng, đổi dự án, đổi UUID khi làm mới và bảo toàn tệp cũ. Chi tiết trong docs/benchmarks/tai-hon-hop.md. Dữ liệu giả, không ghi Cloud, chưa triển khai.
+- Đề xuất Mục 11.21 đối soát bản ghi ngoại tuyến chưa rõ chủ sở hữu. Bắt đầu bằng thống kê chỉ đọc, xác minh phân công và đối chiếu hàng chờ máy chủ trước khi đề xuất chuyển từng bản ghi. Không tự chuyển hoặc xóa tệp cũ.
+
+02/01/2027 – Mục 11.21 – Đối soát và phục hồi dữ liệu ngoại tuyến chưa xác định chủ sở hữu
+- Thêm API GET /api/v1/ca-hoc/{ca_hoc_id}/doi-soat và nút Đối soát dữ liệu cũ của ca đã chọn trong ứng dụng giảng viên. Cần cập nhật đồng thời Backend và Client. Kiểm tra phân công, lịch, danh sách lớp, lượt đang mở, hàng chờ, lịch sử và dữ liệu trùng trước khi cho chọn. Phân công hiện tại không chứng minh người tạo, cần người dùng xác nhận từng dòng.
+- FaceID-Client/offline_recovery.py đọc tệp chung ở chế độ chỉ đọc, kiểm tra lại sau xác nhận, sao chép vào kho riêng dưới dạng pending và ghi nhận vào recovery.sqlite3 cùng giao dịch. Không tự đồng bộ, không chuyển mẫu khuôn mặt, không sửa nguồn. Giữ riêng bản ghi thiếu thông tin hoặc lượt đã đóng.
+- Đạt 72 kiểm thử cục bộ, gồm hai tài khoản tranh cùng bản ghi, đổi phiên giữa giao dịch, hủy và xác nhận trong Qt, kiểm tra phân công và hàng chờ trong Docker tạm. Không dùng dữ liệu thật, chưa triển khai, commit hoặc push. Xem docs/benchmarks/tai-hon-hop.md.
+- Đề xuất Mục 11.22 kiểm tra lại lượt trước khi đồng bộ từng dòng đã phục hồi, chặn gửi sang lượt mở lại và đối chiếu phản hồi bị mất. Nghiên cứu tránh nhận trùng trên nhiều máy có bản sao tệp cũ.
+
+02/01/2027 – Mục 11.22 – Đồng bộ an toàn dữ liệu đã phục hồi và chống trùng trên nhiều thiết bị
+- Lưu ID sinh viên và thời điểm mở lượt trong SQLite cá nhân khi phục hồi. FastAPI kiểm tra quyền và phiên bản lượt, đối chiếu UUID gốc và khóa duy nhất đợt/sinh viên trong PostgreSQL. Khi mất phản hồi, ứng dụng chỉ kiểm tra lại, chưa xác minh thì giữ chờ. Không gửi dòng phục hồi qua đường nhập mã thông thường.
+- Đạt 78 kiểm thử. Hai kho SQLite và hai phiên giả cùng gửi một dòng, cố ý bỏ phản hồi sau khi ghi. Cả hai kho hết chờ, máy chủ có đúng một dòng chờ xác nhận, chưa có lịch sử chính thức. Đã chặn gửi sang lượt mở lại. Xem docs/benchmarks/tai-hon-hop.md. Chỉ thử cục bộ với Docker, chưa triển khai hoặc ghi Cloud.
+- Cập nhật FastAPI trước Client. Phải giữ recovery.sqlite3 để phân biệt bản ghi 11.21 thiếu thời điểm mở lượt với dữ liệu thông thường. Giữ các dòng cũ nhận biết được để đối soát, không tự gán vào lượt hiện tại.
+- Đề xuất Mục 11.23 xây dựng danh sách xử lý ngoại lệ cho bản ghi thiếu thông tin lượt, xung đột hoặc bị từ chối, cho phép kiểm tra lại từng dòng và lưu lý do xử lý.
+
+02/01/2027 – Mục 11.23 – Quản lý ngoại lệ và xử lý xung đột dữ liệu điểm danh
+- Thêm nút Ngoại lệ và nhật ký trên màn hình chọn ca của giảng viên. Có thể lọc dòng cần xử lý, xem toàn bộ dòng chờ, xem lịch sử, kiểm tra lại, tạm giữ, bỏ giữ và gửi lại từng dòng. Yêu cầu lý do khi đổi trạng thái giữ hoặc gửi lại.
+- Ghi lý do và tạm giữ trước khi gửi lại. Không phát lại lệnh ghi khi chỉ kiểm tra. Dòng nhập mã đã có hàng chờ hoặc lịch sử cần đối soát thủ công. Dòng phục hồi thiếu thời điểm mở lượt không được tự gán sang lượt mới. Nhật ký sync_events lưu cục bộ theo tài khoản, chưa đồng bộ giữa thiết bị hoặc chống sửa trực tiếp.
+- Đạt 83 kiểm thử gồm 66 phía ứng dụng và 17 trong bộ Docker tạm. Dùng dữ liệu giả, không ghi Cloud, chưa commit, push hoặc triển khai. Xem docs/benchmarks/tai-hon-hop.md để biết cách thao tác và giới hạn.
+- Đề xuất Mục 11.24 chuẩn hóa mã yêu cầu và biên nhận của bản ghi nhập mã ngoại tuyến thông thường. Ưu tiên đối chiếu chính xác khi mất phản hồi và chặn gửi sang lượt khác, kiểm thử hai thiết bị và tương thích dữ liệu cũ.
