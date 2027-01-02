@@ -1,6 +1,6 @@
 # DECISIONS — Các Quyết Định Kiến Trúc Cốt Lõi (ADR)
 
-> **Cập nhật lần cuối:** 2027-01-02 (19:05)
+> **Cập nhật lần cuối:** 2027-01-02 (22:40)
 >
 > **Quy tắc file này:** Lưu *tại sao* nhóm chọn một thiết kế để AI Agent mới không tự ý "cải tiến ngược" phá vỡ thỏa thuận của nhóm hoặc góp ý GVHD. Chỉ giữ ADR còn hiệu lực (hoặc đánh dấu `Superseded`), giữ **≤ 180 dòng**.
 
@@ -36,8 +36,8 @@
 - **Quyết định:** Web chung 3 vai trò triển khai trên Vercel (`https://diem-danh-bang-khuon-mat.vercel.app/`), CSDL + Auth trên Supabase Cloud (`vvholtqyeyvvgcjyfsqq`). Điểm danh thời gian thực tại lớp dùng `FaceID-Client` + `FaceID-Backend` + AI Core cục bộ (GPU/CPU); sinh viên tự nộp mẫu khuôn mặt trên Web qua Vercel Python serverless (`face_engine.py` ONNX CPU) + `face_submit.sql`. Mọi phát hành Production phải đối chiếu tương thích RPC bằng `check_web_contract.sql` trước khi redeploy thủ công.
 
 ## ADR-07: Ranh Giới Hợp Đồng AI Core & Chiến Lược Ngoại Tuyến SQLite
-- **Ngày:** 2026-09-15 & 2026-11-01/12 *(Cập nhật 2027-01-01 `aaaa24b`, `93eccb9`)*
-- **Quyết định:** Không tự ý đổi hợp đồng AI Core (`embedding` ↔ `vector`) khi chưa thống nhất giữa 2 thành viên; chuyển đổi tại `FaceID-Backend/ai_core_client.py`. Chế độ ngoại tuyến phía Client dùng chung model `buffalo_l` + SQLite mã hóa `LOCAL_FERNET_KEY` (`local_attendance_core.py`, đã nối vào `FaceID-Client` cho đủ 2 lượt và đồng bộ vào `HangChoDiemDanh` qua `/diem-danh/ma-sv`, ngừng đồng bộ khi phiên hết hiệu lực); chưa mở endpoint `/offline-cache` ở `FaceID-Backend` cho đến khi thống nhất chính sách bảo mật & audit.
+- **Ngày:** 2026-09-15 & 2026-11-01/12 *(Cập nhật 2027-01-01/02 `aaaa24b`, `93eccb9`, `26b45d8`)*
+- **Quyết định:** Không tự ý đổi hợp đồng AI Core (`embedding` ↔ `vector`) khi chưa thống nhất giữa 2 thành viên; chuyển đổi tại `FaceID-Backend/ai_core_client.py`. Chế độ ngoại tuyến phía Client dùng chung model `buffalo_l` + SQLite mã hóa vector `LOCAL_FERNET_KEY` (`local_attendance_core.py`), cô lập kho theo tài khoản giảng viên (xem thêm ADR-18); chưa mở endpoint `/offline-cache` ở `FaceID-Backend` cho đến khi thống nhất chính sách bảo mật & audit.
 
 ## ADR-08: Giao Thức Chung `PROTOCOL.md` & Tách Kho Tri Thức AI Khỏi Nhật Ký Con Người
 - **Ngày:** 2026-11-25 *(Cập nhật 2026-12-26/27: `PROTOCOL.md` thay thế `AGENTS.md`, `CLAUDE.md`, `CODEX.md`)*
@@ -54,7 +54,7 @@
 - **Lý do:** Một địa chỉ duy nhất, nhẹ, cân bằng giữa trải nghiệm khi tải lại trang và an toàn trên máy dùng chung, dễ kiểm soát RLS và kiểm thử tự động.
 
 ## ADR-11: Xác Thực Qua Supabase Auth + Bảng Quản Trị (Không Dùng Metadata)
-- **Ngày:** 2026-12-26 *(mở rộng 2026-12-28 & 2027-01-01 cho đủ 19/19 route FastAPI kèm kiểm tra phiên)*
+- **Ngày:** 2026-12-26 *(mở rộng 2026-12-28 & 2027-01-01/02 cho đủ 21/21 route FastAPI kèm kiểm tra phiên)*
 - **Quyết định:** Backend xác minh Bearer token qua `SUPABASE_URL/auth/v1/user` (chỉ dùng publishable key, không service role) rồi kiểm tra trực tiếp `NguoiDungHeThong`, `PhanCongGiangVien`, `SinhVien.user_id` và sổ phiên `PhienGiangVien`/`auth.sessions` trong PostgreSQL với khóa `FOR SHARE`. Không dùng `app_metadata`/`user_metadata` để cấp quyền.
 - **Lý do:** Thu hồi quyền, đổi phân công hoặc đăng xuất từ xa có hiệu lực ngay lập tức trên cả Web Admin và Backend mà không phụ thuộc thời hạn JWT cũ.
 
@@ -94,3 +94,11 @@
   1. `FaceID-Backend/db.py` chạy `SELECT 1` khi mượn kết nối từ pool để tự loại kết nối chết; đặt giới hạn mặc định `FACE_DB_MAX_REQUESTS=32` (`503 + Retry-After: 2`), `FACE_DB_STATEMENT_MS=5000`, `FACE_DB_IO_MS=8000` (qua FastAPI lifespan) và tạm nghỉ `2s` khi DB hết hạn I/O/mở kết nối thất bại.
   2. `FaceID-Client/read_retry.py` giãn nhịp đọc trạng thái ca/phiên `1–2`/`2–4`/`4–8`/`8–16s` cộng jitter ngẫu nhiên và tôn trọng `Retry-After`; GET theo thao tác người dùng thử lại tối đa 1 lần; **không bao giờ tự phát lại POST**; đổi ca hoặc đăng xuất hủy sạch lịch chờ cũ.
 - **Lý do:** Chống hiệu ứng đổ xô (thundering herd) khi nhiều máy cùng kết nối lại sau sự cố DB/mạng mà vẫn bảo toàn tuyệt đối chống ghi trùng.
+
+## ADR-18: Cô Lập Kho SQLite Theo Tài Khoản, Phục Hồi Bản Ghi Cũ & Xử Lý Ngoại Lệ (Mục 11.19–11.23)
+- **Ngày:** 2027-01-02 (commit `26b45d8`, `docs/benchmarks/tai-hon-hop.md`)
+- **Quyết định:**
+  1. Mọi tác vụ nền của `FaceID-Client` gắn chặt với phiên lúc tạo; quá `60s` không xác minh được phiên tự đăng xuất cục bộ sạch. Kho SQLite ngoại tuyến tách theo `SHA-256(SUPABASE_URL + "\n" + UUID)` (`accounts/<mã kho>/attendance.sqlite3`, kho demo dùng `demo`); giữ nguyên tệp chung cũ, không tự gán chủ hay tự gửi.
+  2. Phục hồi từng dòng cũ thực hiện thủ công qua `GET /api/v1/ca-hoc/{id}/doi-soat` + `offline_recovery.py` (`mode=ro` trên tệp nguồn, ghi dấu vào `recovery.sqlite3` và `recovery_rounds` trong cùng giao dịch), đồng bộ qua `POST /api/v1/diem-danh/phuc-hoi` (`chi_kiem_tra=true` + kiểm tra `mo_luc` chống gửi nhầm sang lượt mở lại và chống trùng nhiều máy).
+  3. Ngoại lệ và nhật ký đồng bộ (`sync_events`) quản lý cục bộ theo tài khoản qua `sync_exceptions.py` (kiểm tra lại chỉ đọc, tạm giữ/gửi lại từng dòng bắt buộc nhập lý do, không ép ghi đè hay xóa lịch sử máy chủ).
+- **Lý do:** Ngăn lẫn dữ liệu điểm danh ngoại tuyến khi nhiều giảng viên dùng chung một máy tính phòng học và giữ nguyên tính bất biến/chống ghi trùng của hàng chờ máy chủ.
