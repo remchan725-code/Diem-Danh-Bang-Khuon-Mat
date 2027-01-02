@@ -2,7 +2,8 @@ import requests
 import os
 import sys
 from threading import Lock
-from time import monotonic
+from time import monotonic, sleep
+from read_retry import ReadBackoff, ReadUnavailable, retry_after
 from urllib.parse import urlsplit
 from uuid import uuid4
  
@@ -83,6 +84,10 @@ class RoundConflict(ValueError):
 class RoundOutcomeUnknown(RuntimeError):
     """A write may have reached the server. Read the current state before retrying."""
 
+    def __init__(self, seconds=0):
+        super().__init__("Chưa xác nhận được kết quả thao tác.")
+        self.seconds = seconds
+
 
 class ScanBusy(RuntimeError):
     def __init__(self, seconds):
@@ -118,6 +123,22 @@ def devices(key, revoke=None):
 
 
 def _api(method, url, expected=None, **kwargs):
+    # Periodic reads use Qt timers. Never block a timer or repeat a write here.
+    if method != "GET" or url.endswith(("/dot-diem-danh", "/phien")):
+        return _request(method, url, expected, **kwargs)
+    session = _scan_session if expected is None else expected
+    backoff = ReadBackoff()
+    while True:
+        try:
+            return _request(method, url, session, **kwargs)
+        except ReadUnavailable as exc:
+            # One bounded retry for a foreground read running in an API worker.
+            if backoff.failures or exc.seconds > 2:
+                raise
+            sleep(backoff.delay_ms(exc) / 1000)
+
+
+def _request(method, url, expected=None, **kwargs):
     round_write = method == "POST" and url.endswith(("/mo", "/xac-nhan"))
     target = urlsplit(BASE_URL)
     if target.scheme != "https" and target.hostname not in ("localhost", "127.0.0.1", "::1"):
@@ -134,6 +155,8 @@ def _api(method, url, expected=None, **kwargs):
     try:
         response = requests.request(method, url, headers=headers, allow_redirects=False, **kwargs)
     except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as exc:
+        if method == "GET":
+            raise ReadUnavailable() from exc
         if round_write:
             raise RoundOutcomeUnknown() from exc
         if method == "POST" and url == f"{BASE_URL}/api/v1/diem-danh/ma-sv":
@@ -147,8 +170,10 @@ def _api(method, url, expected=None, **kwargs):
                 raise RuntimeError("Phiên vừa được làm mới. Vui lòng kiểm tra lại trạng thái.")
             _clear_credentials()
             raise SessionEnded(response.status_code)
-    if round_write and response.status_code >= 500:
-        raise RoundOutcomeUnknown()
+    if method == "GET" and response.status_code in (408, 429, 502, 503, 504):
+        raise ReadUnavailable(retry_after(response.headers.get("Retry-After")))
+    if round_write and (response.status_code == 429 or response.status_code >= 500):
+        raise RoundOutcomeUnknown(retry_after(response.headers.get("Retry-After")))
     if response.status_code == 503 and url == f"{BASE_URL}/api/v1/diem-danh":
         delay = response.headers.get("Retry-After", "").strip()
         if delay.isascii() and delay.isdecimal() and len(delay) <= 3:

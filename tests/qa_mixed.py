@@ -2,10 +2,11 @@
 import base64
 import os
 import sys
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
-from threading import Barrier, Event
+from queue import Queue
+from threading import Barrier, Event, local
 from time import perf_counter, sleep
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -25,6 +26,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "FaceID-Backend"))
 import main
 import teacher_auth
 import db
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "FaceID-Client"))
+import api_client
 
 uid = str(uuid4())
 tokens = [str(uuid4()) for _ in range(8)]
@@ -295,27 +298,50 @@ def test_outage(cur):
     resumed = perf_counter()
     while db.cooling_down() and perf_counter() - resumed < 3:
         sleep(.05)
-    # Hold the eight admitted reads until the excess requests return. This
-    # makes the burst deterministic even on hosts with a very fast database.
-    with ThreadPoolExecutor(32) as load:
+    # Route the real desktop GET retry policy to TestClient, keeping the
+    # fixture's eight logins. No external server, manual batches or sleeps.
+    attempts = [[] for _ in range(32)]
+    busy = Queue()
+    device = local()
+
+    def transport(method, url, **kwargs):
+        assert method == "GET" and url == "http://127.0.0.1/api/v1/lop-hoc"
+        i = device.index
+        start = perf_counter()
+        response = client.get("/api/v1/lop-hoc", headers=headers(i))
+        attempts[i].append((response.status_code, start, perf_counter()))
+        if response.status_code == 503:
+            assert response.headers.get("Retry-After") == "2"
+            busy.put(i)
+        return response
+
+    with (patch.multiple(api_client, BASE_URL="http://127.0.0.1", _access="qa", _expires=float("inf")),
+          patch.object(api_client.requests, "request", transport),
+          ThreadPoolExecutor(32) as load):
         gate = Barrier(32, timeout=10)
 
         def reconnect(i):
+            device.index = i
             gate.wait()
-            return probe(i)
+            return api_client.lay_danh_sach_lop()
 
         with closing(connect()) as blocker, blocker.cursor() as lock:
             blocker.autocommit = False
             lock.execute("LOCK TABLE PhanCongGiangVien IN ACCESS EXCLUSIVE MODE")
             pending = [load.submit(reconnect, i) for i in range(32)]
-            completed = as_completed(pending, timeout=10)
-            assert [next(completed).result() for _ in range(24)] == [503] * 24
-        assert [f.result() for f in completed] == [200] * 8
-    print(f"reconnect burst: 8 OK, 24 busy after {perf_counter()-resumed:.2f}s")
-    for offset in range(0, 32, 8):
-        assert list(workers.map(probe, range(offset, offset + 8))) == [200] * 8
+            assert len({busy.get(timeout=5) for _ in range(24)}) == 24
+        for future in pending:
+            assert future.result(timeout=10)[0]["ten_lop"] == "QA"
+    delays = []
+    for calls in attempts:
+        codes = [code for code, _, _ in calls]
+        assert codes in ([200], [503, 200]), codes
+        if len(calls) == 2:
+            delays.append(calls[1][1] - calls[0][2])
+    assert len(delays) == 24 and min(delays) >= 2 and max(delays) - min(delays) > .1
     assert snapshot(cur) == saved
-    print(f"32/32 staggered reads OK after {perf_counter()-resumed:.2f}s, attendance unchanged")
+    print(f"32/32 reads OK after {perf_counter()-resumed:.2f}s, 24 automatic retries "
+          f"after {min(delays):.3f}..{max(delays):.3f}s, attendance unchanged")
 
 
 with TestClient(main.app) as client, ThreadPoolExecutor(9) as workers:

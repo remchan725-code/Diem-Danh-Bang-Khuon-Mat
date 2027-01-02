@@ -242,6 +242,26 @@ class ClientAsyncUiTests(unittest.TestCase):
             self.assertIn("Chưa xác nhận được", live.nhan_ket_qua.text())
             self.assertIn("đang mở", live.nhan_ket_qua.text())
 
+    def test_retry_hint_blocks_poll_ticks_and_is_cancelled_on_round_exit(self):
+        mock_api_client.reset_demo_state()
+        with patch.object(ui, "api_client", mock_api_client):
+            live = self.window.man_diem_danh
+            with patch.object(mock_api_client, "lay_trang_thai_ca",
+                              side_effect=api_client.ReadUnavailable(7)) as read:
+                self.window.chuyen_man_hinh("diem_danh_live", 101, None)
+                _wait_until(live._read_retry.isActive)
+                self.assertGreaterEqual(live._read_retry.interval(), 7000)
+                live._timer.timeout.emit()
+                live.dong_bo_ca()
+                self.assertIsNone(live._status_worker)
+                read.assert_called_once_with(101)
+                live.roi_ca()
+                self.assertFalse(live._read_retry.isActive())
+                self.assertEqual(live._read_backoff.failures, 0)
+            live.vao_man_hinh(102, None)
+            _wait_until(live.nut_mo_dot.isEnabled)
+            self.assertEqual(live._status["ca_hoc_id"], 102)
+
     def test_remote_round_changes_and_reconnect(self):
         mock_api_client.reset_demo_state()
         with patch.object(ui, "api_client", mock_api_client):

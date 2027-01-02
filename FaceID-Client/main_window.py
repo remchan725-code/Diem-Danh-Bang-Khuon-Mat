@@ -4,6 +4,7 @@ import sys
 from datetime import datetime
 from time import monotonic
 from api_client import RoundConflict, RoundOutcomeUnknown, SessionEnded
+from read_retry import ReadBackoff
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QStackedWidget, QWidget, QVBoxLayout, QDialog, QListWidget,
     QLabel, QPushButton, QComboBox, QTableWidget, QTableWidgetItem,
@@ -672,6 +673,11 @@ class ManHinhDiemDanhLive(QWidget):
         self._timer = QTimer(self)
         self._timer.setInterval(3000)
         self._timer.timeout.connect(self.dong_bo_ca)
+        self._read_backoff = ReadBackoff()
+        self._read_retry = QTimer(self)
+        self._read_retry.setSingleShot(True)
+        self._read_retry.setTimerType(Qt.TimerType.PreciseTimer)
+        self._read_retry.timeout.connect(self.dong_bo_ca)
         self.dong_sau_khi_gui = False
         self.worker = None
         self.ca_hoc_id = None
@@ -756,8 +762,15 @@ class ManHinhDiemDanhLive(QWidget):
         self.nhan_ket_qua.setStyleSheet(f"color: {mau}; font-weight: 600;")
         self.nhan_ket_qua.setText(thong_diep)
 
+    def _hen_doc_ca(self, error):
+        delay = self._read_backoff.delay_ms(error)
+        self._read_retry.start(delay)
+        self.nhan_ket_noi.setText(
+            f"{self.nhan_ket_noi.text()} · Thử lại sau {(delay + 999) // 1000} giây")
+
     def dong_bo_ca(self):
-        if not self._timer.isActive() or self._status_worker or self.co_tac_vu_dang_chay():
+        if (not self._timer.isActive() or self._read_retry.isActive()
+                or self._status_worker or self.co_tac_vu_dang_chay()):
             return
         epoch = self._epoch
         started = monotonic()
@@ -776,6 +789,11 @@ class ManHinhDiemDanhLive(QWidget):
                         self._hien_ca(worker.result if age_ms < self._stale.interval() else None)
                     except (KeyError, TypeError, ValueError, AttributeError):
                         self._hien_ca(None)
+                    if self._status is None:
+                        self._hen_doc_ca(worker.error)
+                    elif self._read_backoff.failures:
+                        self._read_backoff.reset()
+                        self._timer.start()
             _thong_bao_dong_neu_cho(self)
 
         worker.finished.connect(xong)
@@ -829,6 +847,8 @@ class ManHinhDiemDanhLive(QWidget):
 
     def dung_dong_bo(self):
         self._timer.stop()
+        self._read_retry.stop()
+        self._read_backoff.reset()
         self._last_sync = None
         self._pending_action = None
         self._epoch += 1
@@ -1028,7 +1048,11 @@ class ManHinhDiemDanhLive(QWidget):
             if _kiem_tra_phien(self, worker.error) or (not self.offline and not self._timer.isActive()):
                 return
             if not self.offline:
-                self.dong_bo_ca()
+                if isinstance(worker.error, RoundOutcomeUnknown) and worker.error.seconds:
+                    self._hien_ca(None)
+                    self._hen_doc_ca(worker.error)
+                else:
+                    self.dong_bo_ca()
             if action and isinstance(worker.error, RoundConflict):
                 self._dat_thong_bao("trung_tinh", f"Thao tác bị từ chối. {worker.error}")
                 return
@@ -1565,6 +1589,12 @@ class CuaSoChinh(QMainWindow):
         self._monitor = QTimer(self)
         self._monitor.setInterval(1000)
         self._monitor.timeout.connect(self._tick_session)
+        self._session_backoff = ReadBackoff()
+        self._session_retry_at = 0
+        self._session_retry = QTimer(self)
+        self._session_retry.setSingleShot(True)
+        self._session_retry.setTimerType(Qt.TimerType.PreciseTimer)
+        self._session_retry.timeout.connect(self._tick_session)
         self._last_verified = self._last_check = 0
         if not USE_MOCK:
             for screen in (self.man_bat_dau, self.man_diem_danh, self.man_tong_ket):
@@ -1585,6 +1615,8 @@ class CuaSoChinh(QMainWindow):
         if not USE_MOCK and hasattr(api_client, "session_key") and api_client.session_key() and not self._monitor.isActive():
             self._last_verified = monotonic()
             self._last_check = 0
+            self._session_backoff.reset()
+            self._session_retry_at = 0
             self._monitor.start()
             self.tai_phien()
 
@@ -1592,12 +1624,14 @@ class CuaSoChinh(QMainWindow):
         now = monotonic()
         if now - self._last_verified >= 60:
             self.het_phien("Không xác minh được phiên trong 60 giây. Vui lòng đăng nhập lại.")
-        elif now - self._last_check >= 15:
+        elif now >= (self._session_retry_at or self._last_check + 15):
             self.tai_phien()
 
     def tai_phien(self, target=None):
         key = api_client.session_key()
         if not key or self._device_worker or self._cho_dong:
+            return
+        if not target and monotonic() < self._session_retry_at:
             return
         self._last_check = monotonic()
         self.phien.refresh.setEnabled(False)
@@ -1617,11 +1651,17 @@ class CuaSoChinh(QMainWindow):
             try:
                 recent = self.phien.display(worker.result)
             except (TypeError, ValueError, KeyError, AttributeError):
+                delay = self._session_backoff.delay_ms(worker.error)
+                self._session_retry_at = monotonic() + delay / 1000
+                self._session_retry.start(delay)
                 self.phien.reset()
-                self.phien.summary.setText("Chưa xác nhận được trạng thái. Hãy tải lại trước khi thao tác.")
+                self.phien.summary.setText(f"Chưa xác minh được phiên. Thử lại sau {(delay + 999) // 1000} giây.")
                 self._session_caption("Chưa xác minh được phiên · Tải lại")
                 return
             self._last_verified = monotonic()
+            self._session_retry.stop()
+            self._session_backoff.reset()
+            self._session_retry_at = 0
             self._session_caption(f"Phiên đăng nhập · {recent} phiên gần đây" if recent > 1 else "Phiên đăng nhập")
 
         worker.finished.connect(done)
@@ -1683,6 +1723,7 @@ class CuaSoChinh(QMainWindow):
 
     def _xoa_phien(self):
         self._monitor.stop()
+        self._session_retry.stop()
         self.phien.close()
         self.phien.reset()
         self._session_caption("Phiên đăng nhập")
@@ -1765,6 +1806,7 @@ class CuaSoChinh(QMainWindow):
 
     def closeEvent(self, event):
         self._monitor.stop()
+        self._session_retry.stop()
         self.man_diem_danh.dung_dong_bo()
         if self._co_tac_vu_dang_chay():
             event.ignore()

@@ -92,3 +92,82 @@ Ngày 02/01/2027. Lệnh `npm run test:mixed` chạy thêm thử nghiệm tạm 
 | 4 nhóm tiếp theo, mỗi nhóm 8 lượt đọc | 32/32 thành công ở mốc 2,93 giây. Dữ liệu điểm danh không đổi |
 
 Khi thử tải sau kết nối lại, bài thử giữ khóa bảng phân công tới khi 24 yêu cầu vượt tải bị từ chối để bảo đảm có đủ 8 yêu cầu đang xử lý. Các nhóm đọc tiếp theo do bài thử chủ động chia đợt. Client chưa tự điều phối lịch thử lại giữa các thiết bị. Kịch bản riêng `tests/qa_biometrics.ps1 -NetworkSync` dùng hai ứng dụng giảng viên để kiểm tra mất phản hồi và đồng bộ trạng thái qua HTTP.
+
+## Mục 11.17 – Client tự giãn nhịp kết nối lại
+
+Ngày 02/01/2027. Từ phiên bản này, bài thử tải dùng chính hàm đọc danh sách lớp của Client thay cho bước chia nhóm thủ công ở Mục 11.16.
+
+### Quy tắc
+
+- Mỗi ứng dụng tự chọn thời gian chờ ngẫu nhiên. Sau các lần đọc trạng thái ca hoặc phiên thất bại liên tiếp, khoảng chờ lần lượt là 1–2, 2–4, 4–8 rồi 8–16 giây. Khi có Retry-After hợp lệ, dùng mức lớn hơn giữa giá trị đó và cận dưới rồi mới cộng phần ngẫu nhiên. Hỗ trợ số giây và ngày giờ HTTP, giới hạn gợi ý ở 24 giờ.
+- Đọc thành công đưa nhịp về 3 giây cho ca và 15 giây cho phiên. Dữ liệu ca cũ vẫn khóa nhận điểm danh. Rời ca hủy lịch đọc ca. Đăng xuất hủy lịch kiểm tra phiên. Nếu không xác minh được phiên trong 60 giây, ứng dụng vẫn yêu cầu đăng nhập lại.
+- GET theo thao tác người dùng thử lại tối đa một lần trên luồng nền khi lỗi kết nối, hết thời gian chờ hoặc nhận HTTP 408, 429, 502, 503, 504. Nếu máy chủ yêu cầu chờ hơn 2 giây, ứng dụng trả lỗi cho người dùng thay vì giữ luồng lâu. Không gửi lại khi đã đổi phiên. Không tự phát lại POST. Nếu chưa rõ kết quả mở hoặc chốt ca, chỉ đọc lại để đối chiếu.
+
+### Kết quả cục bộ
+
+Chạy npm run test:mixed trong FaceID-Administration. Docker tạm ngừng PostgreSQL 10,44 giây. Dùng 32 luồng đọc chia sẻ 8 phiên giả. Mỗi luồng chạy mã Client thật với lớp vận chuyển thay bằng FastAPI TestClient. Giữ khóa bảng phân công để chiếm đúng 8 suất khi máy chủ vừa mở nhận yêu cầu.
+
+| Chỉ số | Kết quả |
+|---|---|
+| Thành công ngay | 8/32 |
+| Nhận HTTP 503 kèm Retry-After 2 giây | 24/32 |
+| Tự thử lại thành công | 24/24, mỗi yêu cầu thử lại đúng một lần |
+| Thời gian từ khi nhận 503 đến khi thử lại | 2,024–2,991 giây |
+| Tổng thời gian từ khi Docker chạy lại đến khi đủ 32 kết quả | 5,04 giây |
+
+Đợt, hàng chờ, lịch sử điểm danh và nhật ký xác thực khớp ảnh chụp dữ liệu trước sự cố. Đây là một lần đo với thời gian chờ ngẫu nhiên trên máy cục bộ, chưa đại diện 32 thiết bị vật lý.
+
+Chạy tests/qa_biometrics.ps1 -NetworkSync. Hai ứng dụng giảng viên qua HTTP nội bộ đợi 2,345 giây khi đối chiếu mở lượt và 2,824 giây khi đối chiếu chốt lượt sau 503 có Retry-After 2 giây. Kiểm tra số lệnh ghi, hàng chờ và lịch sử không phát hiện ghi trùng.
+
+## Mục 11.18 – Độ ổn định khi đường truyền chập chờn
+
+Ngày 02/01/2027. Từ gốc dự án chạy `./tests/qa_biometrics.ps1 -NetworkSync` trong PowerShell. Kịch bản `NetworkSync.test_flapping` chạy trước kịch bản đồng bộ đã có. Cần môi trường Python của dự án, PyQt6 và Docker. Bộ thử dùng HTTP trên máy, PostgreSQL tạm, hai tiến trình ứng dụng giảng viên, tài khoản và sinh viên giả. Không dùng ảnh, camera hoặc Supabase Cloud.
+
+### Cách đo
+
+1. Mở lượt đầu giờ, gửi một mã sinh viên, đợi cả hai ứng dụng thấy đúng một người trong hàng chờ.
+2. Chạy 10 chu kỳ trên mỗi ứng dụng. Mỗi chu kỳ kích hoạt đọc trạng thái ban đầu, sau đó để bộ hẹn giờ thật của ứng dụng tự thử lại. Lỗi chỉ tác động đến đường đọc trạng thái ca 1. Kiểm tra các nút mở, chốt và gửi mã bị khóa khi chờ kết nối lại.
+3. Mỗi lần giao diện cho phép gửi mã trở lại, kiểm tra hàng chờ, số lần đọc và việc đặt lại thời gian chờ. Cuối từng chu kỳ, đối chiếu toàn bộ đợt điểm danh, hàng chờ, lịch sử điểm danh và nhật ký xác thực với dữ liệu trước thử nghiệm.
+4. Đo đến thời điểm chương trình quan sát thấy giao diện sẵn sàng. **Thời gian phục hồi** bắt đầu lúc máy chủ trả lỗi giả lập cuối cùng và sẵn sàng nhận lần đọc kế tiếp. **Tổng thời gian** bắt đầu từ khi máy chủ nhận yêu cầu lỗi đầu tiên. Hai chỉ số đều gồm thời gian thử lại và độ trễ giao diện. P95 lấy giá trị thứ 19 trong 20 số đo xếp tăng dần ở từng lần chạy.
+
+| Chu kỳ | Lỗi theo thứ tự |
+|---|---|
+| 1, 9 | 503 |
+| 2, 6 | 429, yêu cầu đợi 2 giây |
+| 3, 7 | 504 |
+| 4 | 503 rồi 503 |
+| 5 | Phản hồi chậm 5,5 giây vượt hạn 5 giây của Client, sau đó 503 |
+| 8 | 503 rồi 429, yêu cầu đợi 2 giây |
+| 10 | 504 rồi 503 |
+
+Sau các lỗi, thêm 0–300 ms trễ vào phản hồi thành công. Ở chu kỳ 5, số 0 trong đầu ra kiểm thử ký hiệu lỗi quá hạn. Số lần thử lại chỉ tính các GET trạng thái sau yêu cầu đầu tiên của mỗi chu kỳ.
+
+### Kết quả ngày 02/01/2027
+
+| Lần chạy | Phục hồi | GET thử lại | P95 phục hồi | Lâu nhất sau phục hồi mạng | P95 tổng | Tổng lâu nhất |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 20/20 | 28 | 3,542 s | 3,774 s | Chưa đo | Chưa đo |
+| 2 | 20/20 | 28 | 4,172 s | 4,261 s | 10,680 s | 11,105 s |
+
+Các cặp thời gian dưới đây tính bằng giây, theo thứ tự quan sát thấy ứng dụng phục hồi trong chu kỳ. Thứ tự không cố định theo thiết bị.
+
+| Chu kỳ | Lần chạy 1 | Lần chạy 2 |
+|---|---|---|
+| 1 | 2,200 / 1,818 | 1,355 / 1,679 |
+| 2 | 2,619 / 2,943 | 2,902 / 3,264 |
+| 3 | 1,573 / 2,146 | 1,853 / 1,842 |
+| 4 | 3,015 / 2,297 | 2,844 / 3,383 |
+| 5 | 2,523 / 2,419 | 4,172 / 4,001 |
+| 6 | 2,588 / 2,975 | 2,548 / 3,269 |
+| 7 | 1,675 / 2,151 | 1,711 / 2,190 |
+| 8 | 2,357 / 3,774 | 3,271 / 3,424 |
+| 9 | 1,993 / 2,171 | 1,956 / 2,208 |
+| 10 | 2,670 / 3,542 | 3,796 / 4,261 |
+
+Cả hai lần đều giữ nguyên dữ liệu đã đối chiếu sau từng chu kỳ. Mỗi lần có 20 GET đầu tiên và 28 GET thử lại. Hai thiết bị dùng chung máy chủ và cùng kịch bản nên các lượt đo có liên quan với nhau. Kết quả chưa đủ để dự báo tỷ lệ thành công trên Internet hoặc trên nhiều máy vật lý.
+
+### Đổi ca và đăng xuất khi chưa nhận được kết quả ghi
+
+Bộ thử thay phản hồi HTTP 200 của Backend bằng 503 sau khi giao dịch hoàn tất. Máy B chốt đầu giờ rồi chuyển sang ca 2 trong lúc chờ đối chiếu. Ca mới không mang theo lịch thử lại hay thao tác chờ của ca 1. Máy A thấy đầu giờ đã đóng, mở cuối giờ rồi đăng xuất khi chưa nhận được kết quả. Khi đăng nhập lại và trở về ca 1, máy A hiển thị đúng lượt cuối giờ đang mở.
+
+Trong mỗi lần chạy, máy chủ nhận đúng bốn lệnh nghiệp vụ gồm mở đầu giờ, gửi mã, chốt đầu giờ và mở cuối giờ. Chỉ có một dòng hàng chờ đã chấp nhận và một dòng lịch sử của ca 1 ghi nhận đầu giờ. Không có lệnh ghi tự phát lại.

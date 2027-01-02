@@ -1,5 +1,6 @@
 """Two offscreen clients, one loopback FastAPI server. Run via qa_biometrics.ps1 -NetworkSync."""
 import asyncio
+from math import ceil
 import multiprocessing as mp
 import os
 import secrets
@@ -60,6 +61,10 @@ def device(pipe, url, token):
             window.vai_tro.submit.click()
         elif command == "resume":
             window.man_bat_dau.nut_bat_dau.click()
+        elif command == "switch":
+            window.chuyen_man_hinh("diem_danh_live", 2, None)
+        elif command == "refresh":
+            live.dong_bo_ca()
         elif command == "open":
             live.nut_mo_dot.click()
         elif command == "submit":
@@ -70,6 +75,8 @@ def device(pipe, url, token):
         elif command == "last":
             live.combo_dot.setCurrentIndex(1)
         pipe.send(dict(status=live._status, ready=live.nut_gui_ma.isEnabled(),
+                       pending=bool(live._pending_action), retry=live._read_retry.isActive(),
+                       failures=live._read_backoff.failures, reading=live._status_worker is not None,
                        devices=window.phien.devices.count(), checking=window._device_worker is not None,
                        events=window.phien.history.count(),
                        reason=window.vai_tro.error.text(), polling=live._timer.isActive(),
@@ -124,9 +131,28 @@ class NetworkSync(unittest.TestCase):
                 return state
             sleep(.04)
 
-    def test_network_sync(self):
+    def serve(self, network):
         import uvicorn
-        from fastapi.responses import Response
+        sock = self.enterContext(socket.socket())
+        sock.bind(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(network, lifespan="off", ws="none",
+                                               access_log=False, log_level="error"))
+        thread = Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+
+        def stop_server():
+            server.should_exit = True
+            thread.join(8)
+            self.assertFalse(thread.is_alive())
+
+        self.addCleanup(stop_server)
+        deadline = monotonic() + 10
+        while not server.started:
+            self.assertLess(monotonic(), deadline)
+            sleep(.02)
+        return f"http://127.0.0.1:{sock.getsockname()[1]}"
+
+    def prepare(self):
         import test_teacher_auth as fixture
 
         env = os.environ
@@ -137,12 +163,165 @@ class NetworkSync(unittest.TestCase):
         conn = db.prepare_classes()
         with conn, conn.cursor() as cur:
             cur.execute("INSERT INTO PhanCongGiangVien VALUES (%s,1)", (fixture.identity(2)["id"],))
+        return conn, fixture.main.app
+
+    def test_flapping(self):
+        """Repeat outages against a real pending row, then leave during reconciliation."""
+        from fastapi.responses import Response
+        conn, backend = self.prepare()
+        keys = [secrets.token_hex(24) for _ in range(2)]
+        auth = [b"Bearer " + key.encode() for key in keys]
+        plans = [None, None]
+        writes, missing_replies = [], []
+        lose_next = Event()
+        status_path = "/api/v1/ca-hoc/1/dot-diem-danh"
+
+        async def network(scope, receive, send):
+            headers = dict(scope["headers"])
+            bearer, _, login_id = headers.get(b"authorization", b"").partition(b".")
+            if bearer not in auth or not login_id.isdigit():
+                return await Response(status_code=403)(scope, receive, send)
+            index = auth.index(bearer)
+            headers[b"authorization"] = f"Bearer {int(login_id)*100+index+1}".encode()
+            scope = dict(scope, headers=list(headers.items()))
+            path = scope["path"]
+            plan = plans[index]
+            if scope["method"] == "GET" and path == status_path and plan is not None:
+                plan["requests"].append(monotonic())
+                if plan["errors"]:
+                    code = plan["errors"].pop(0)
+                    if code == 0:
+                        await asyncio.sleep(5.5)  # exceeds the five-second client timeout
+                        return await Response(status_code=504)(scope, receive, send)
+                    await asyncio.sleep(.05 + .05 * index)
+                    if not plan["errors"]:
+                        plan["restored"] = monotonic()
+                    hint = {"Retry-After": "2"} if code == 429 else {}
+                    return await Response(status_code=code, headers=hint)(scope, receive, send)
+                await asyncio.sleep(plan["latency"])
+            if scope["method"] == "POST" and (
+                    path.startswith("/api/v1/ca-hoc/") or path.endswith("/ma-sv")):
+                writes.append((index, path.rsplit("/", 1)[-1]))
+                if lose_next.is_set():
+                    lose_next.clear()
+                    # Forward to PostgreSQL, then replace only the committed reply.
+                    async def discard(message):
+                        if message["type"] == "http.response.start":
+                            missing_replies.append(message["status"])
+                    await backend(scope, receive, discard)
+                    return await Response(status_code=503, headers={"Retry-After": "2"})(scope, receive, send)
+            await backend(scope, receive, send)
+
+        def snapshot():
+            with conn, conn.cursor() as cur:
+                rows = []
+                for table in ("dotdiemdanh", "hangchodiemdanh", "lichsudiemdanh", "nhatkyxacthuc"):
+                    cur.execute(f"SELECT * FROM {table} ORDER BY id")
+                    rows.append(cur.fetchall())
+                return rows
+
+        url = self.serve(network)
+        devices = [self.start_device(url, key) for key in keys]
+        a, b = devices
+        self.until(a, lambda s: s["start"], "initial")
+        a("open")
+        self.until(b, lambda s: s["ready"], "open")
+        b("submit")
+
+        def queued(s):
+            return s["ready"] and s["status"]["cac_dot"]["dau_gio"]["so_cho"] == 1
+
+        for read in devices:
+            self.until(read, queued, "one queued")
+        saved = snapshot()
+        self.assertEqual(len(saved[1]), 1)
+        self.assertFalse(saved[2])
+        times, totals, retries = [], [], 0
+        scenarios = [(503,), (429,), (504,), (503, 503), (0, 503),
+                     (429,), (504,), (503, 429), (503,), (504, 503)]
+        for cycle, errors in enumerate(scenarios, 1):
+            for i, read in enumerate(devices):
+                plans[i] = dict(requests=[], errors=list(errors), latency=.1 * ((cycle+i) % 4))
+                read("refresh")  # one initial read, subsequent attempts come only from Qt
+            waiting = {0, 1}
+            paused = set()
+            deadline = monotonic() + 20
+            while waiting:
+                self.assertLess(monotonic(), deadline, (cycle, waiting, plans))
+                for i in list(waiting):
+                    state = devices[i]()
+                    plan = plans[i]
+                    if state["retry"]:
+                        paused.add(i)
+                        self.assertFalse(state["start"] or state["confirm"] or state["ready"])
+                    if i in paused and queued(state):
+                        self.assertFalse(state["failures"] or state["retry"])
+                        attempts = plan["requests"]
+                        self.assertEqual(len(attempts), len(errors) + 1)
+                        retries += len(attempts) - 1
+                        if errors[-1] == 429:
+                            self.assertGreaterEqual(attempts[-1] - plan["restored"], 2)
+                        observed = monotonic()
+                        times.append(observed - plan["restored"])
+                        totals.append(observed - attempts[0])
+                        plans[i] = None
+                        waiting.remove(i)
+                sleep(.03)
+            self.assertEqual(snapshot(), saved)
+            print(f"cycle={cycle} errors={errors} recovery_s={times[-2]:.3f},{times[-1]:.3f}", flush=True)
+        # Nearest rank, one observation per device and cycle.
+        rank = ceil(.95 * len(times)) - 1
+        print(f"recovered={len(times)}/{2*len(scenarios)} retries={retries} "
+              f"p95={sorted(times)[rank]:.3f}s max={max(times):.3f}s "
+              f"end_to_end_p95={sorted(totals)[rank]:.3f}s max_total={max(totals):.3f}s", flush=True)
+
+        # B switches classes after the server committed but before the next GET.
+        lose_next.set()
+        b("confirm")
+        def pending(state):
+            return state["pending"] and state["retry"]
+
+        self.until(b, pending, "unconfirmed close")
+        b("switch")
+        switched = self.until(b, lambda s: s["status"] and s["status"]["ca_hoc_id"] == 2, "switch")
+        self.assertFalse(switched["pending"] or switched["retry"] or switched["ready"])
+        self.until(a, lambda s: s["status"] and s["status"]["cac_dot"]["dau_gio"]["trang_thai"] == "dong",
+                   "peer verifies close")
+        # A logs out during an unknown open, then obtains authoritative state on login.
+        a("last")
+        lose_next.set()
+        a("open")
+        self.until(a, pending, "unconfirmed open")
+        signed_out = a("logout")
+        self.assertTrue(signed_out["signed_out"])
+        self.assertFalse(signed_out["pending"] or signed_out["retry"] or signed_out["polling"])
+        a("login")
+        self.until(a, lambda s: bool(s["session"]), "login after unknown write")
+        a("resume")
+        restored = self.until(a, lambda s: s["ready"] and s["selected"] == "cuoi_gio", "restored last")
+        self.assertFalse(restored["pending"])
+        self.assertEqual(restored["status"]["ca_hoc_id"], 1)
+        self.assertEqual(b()["status"]["ca_hoc_id"], 2)
+        self.assertEqual(missing_replies, [200, 200])
+        self.assertEqual(writes, [(0, "mo"), (1, "ma-sv"), (1, "xac-nhan"), (0, "mo")])
+        with conn, conn.cursor() as cur:
+            cur.execute("SELECT trang_thai FROM HangChoDiemDanh")
+            self.assertEqual(cur.fetchall(), [("chap_nhan",)])
+            cur.execute("SELECT ca_hoc_id, dau_gio, cuoi_gio FROM LichSuDiemDanh")
+            self.assertEqual(cur.fetchall(), [(1, True, False)])
+
+    def test_network_sync(self):
+        from fastapi.responses import Response
+        import test_teacher_auth as fixture
+        conn, backend = self.prepare()
         keys = [secrets.token_hex(24) for _ in range(3)]
         auth = [b"Bearer " + key.encode() for key in keys]
         slow, offline, dropped, timed_out = Event(), Event(), Event(), Event()
         submissions = []
         writes = {"mo": [], "xac-nhan": []}
         block_reads = {key: Event() for key in auth}
+        deferred = {}
+        retry_times = {}
         racing = Event()
         expired = Event()
         arrivals, outcomes = {}, {}
@@ -157,8 +336,12 @@ class NetworkSync(unittest.TestCase):
             uid = 2 if bearer == auth[1] else 1
             headers[b"authorization"] = f"Bearer {int(login_id)*100+uid}".encode()
             scope = dict(scope, headers=list(headers.items()))
-            if scope["method"] == "GET" and block_reads[bearer].is_set():
-                return await Response(status_code=503)(scope, receive, send)
+            if scope["method"] == "GET" and scope["path"].endswith("/dot-diem-danh"):
+                if bearer in deferred:
+                    retry_times[bearer] = monotonic() - deferred.pop(bearer)
+                if block_reads[bearer].is_set():
+                    deferred[bearer] = monotonic()
+                    return await Response(status_code=503, headers={"Retry-After": "2"})(scope, receive, send)
             if racing.is_set() and scope["method"] == "POST" and "/dau_gio/" in scope["path"]:
                 action = scope["path"].split("/")[-1]
                 # Release both requests together, regardless of Qt scheduling.
@@ -172,7 +355,7 @@ class NetworkSync(unittest.TestCase):
                     if message["type"] == "http.response.start":
                         outcomes.setdefault(action, []).append((auth.index(bearer), message["status"]))
                     await send(message)
-                return await fixture.main.app(scope, receive, capture)
+                return await backend(scope, receive, capture)
             if scope["method"] == "POST" and "/cuoi_gio/" in scope["path"]:
                 action = scope["path"].split("/")[-1]
                 writes[action].append(bearer)
@@ -186,7 +369,7 @@ class NetworkSync(unittest.TestCase):
                         block_reads[bearer].set()
                         await asyncio.sleep(5.5)
                     await send(message)
-                return await fixture.main.app(scope, receive, lose_write_reply)
+                return await backend(scope, receive, lose_write_reply)
             if bearer == auth[1]:
                 if offline.is_set():
                     timed_out.set()
@@ -202,25 +385,10 @@ class NetworkSync(unittest.TestCase):
                                 dropped.set()
                                 await asyncio.sleep(5.5)
                             await send(message)
-                        return await fixture.main.app(scope, receive, lose_response)
-            await fixture.main.app(scope, receive, send)
+                        return await backend(scope, receive, lose_response)
+            await backend(scope, receive, send)
 
-        sock = self.enterContext(socket.socket())
-        sock.bind(("127.0.0.1", 0))
-        server = uvicorn.Server(uvicorn.Config(network, lifespan="off", ws="none",
-                                               access_log=False, log_level="error"))
-        thread = Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-        thread.start()
-        def stop_server():
-            server.should_exit = True
-            thread.join(8)
-            self.assertFalse(thread.is_alive())
-        self.addCleanup(stop_server)
-        deadline = monotonic() + 10
-        while not server.started:
-            self.assertLess(monotonic(), deadline)
-            sleep(.02)
-        url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        url = self.serve(network)
         a, b, other = [self.start_device(url, key) for key in keys]
         for read in (a, b):
             initial = self.until(read, lambda s: s["start"], "initial")
@@ -331,6 +499,8 @@ class NetworkSync(unittest.TestCase):
                                 f"{cmd} recovery after reconnect")
             self.assertNotIn("Chưa xác nhận được", synced["message"])
             self.assertIn("Đã kết nối", synced["connection"])
+            self.assertGreaterEqual(retry_times[key], 2)
+            print(f"{cmd} GET after Retry-After: {retry_times[key]:.3f}s")
             self.assertEqual(writes[action], [key, key])
         for read in (a, b):
             final = read()
