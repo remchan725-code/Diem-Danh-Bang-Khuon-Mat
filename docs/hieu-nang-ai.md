@@ -156,6 +156,31 @@ Hiệu quả sau khi gỡ đúng nút thắt trên Máy B (ms/khung — càng ng
 - **Khuyến nghị cấu hình triển khai thực tế trên GPU NVIDIA:** Do `anti-spoof-mn3.onnx` (`128 × 128`) bị phân rã thành `236` nút CUDA rời rạc khi không dùng TensorRT, đặt **`FACE_DEVICE=cuda`** kết hợp **`FACE_PAD_DEVICE=cpu`** *(cả hai biến môi trường đã được hỗ trợ sẵn trong `FaceID-Backend/ai_service/passive.py`)* giúp hạ tổng độ trễ xuống **`23,59 ms`** (`P95: 25,19 ms`, giảm thêm **16,3%** trung bình và **23,6%** ở P95 so với CUDA thuần, đồng thời tiết kiệm `111,7 MiB` RAM và nhanh hơn **25,8%** / `1,35×` so với GTX 1060 DirectML).
 - **Ghi chú phạm vi:** Phép đo `allow_spinning=0` dùng `30` khung đo với monkey-patch cục bộ (chưa thay đổi mã nguồn chính thức `insightface_run.py`); cần kiểm chứng lại trên cả hai máy trước khi cân nhắc áp dụng làm cấu hình mặc định cho chế độ CPU.
 
+### Đối chiếu thêm sau khi nâng i7-9700K lên `5,0 GHz` all-core và tắt Tjunction offset (02/01/2027)
+
+Chạy lại đúng 4 cấu hình tối ưu trên Máy B sau khi nâng ép xung CPU `i7-9700K` từ `4,9 GHz` lên **`5,0 GHz` all-core**, tắt **Tjunction offset** trong BIOS và khởi động lại máy ở trạng thái tải nền nhẹ (`nvidia-smi` trước đo: `38,8°C`, quạt `44%`, VRAM nền `529 / 8.192 MiB` so với `2.298 MiB` ở lượt trước).
+
+| Cấu hình trên Máy B (`5,0 GHz` OC · tắt TjOffset · `ORT 1.32.0`) | Số khung đo | SCRFD (ms) | ArcFace (ms) | PAD (ms) | **Tổng `total` (ms)** | P50 (ms) | P95 (ms) | RSS (MiB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| CPU tối ưu — mặc định (`allow_spinning=1`) | 30 | 122,21 | 124,00 | 6,96 | 257,63 | 261,13 | 297,76 | 507,2 |
+| **CPU tối ưu — tắt quay vòng (`allow_spinning=0`)** | 100 | **44,00** | **38,72** | **2,70** | **88,74** | **83,06** | **117,03** | 507,1 |
+| GPU CUDA thuần (`FACE_DEVICE=cuda`) | 100 | 10,66 | 4,83 | 3,50 | 22,23 | 21,64 | 24,98 | 1.078,0 |
+| **Lai GPU + CPU (`FACE_DEVICE=cuda`, `FACE_PAD_DEVICE=cpu`)** | 100 | **10,65** | **4,78** | **2,62** | **21,31** | **21,06** | **22,40** | **1.061,5** |
+
+```text
+So sánh nhanh sau khi tối ưu trọn gói trên Máy B (5,0 GHz OC, nền sạch — ms/khung):
+  CPU Máy A (i5-10400F, ref)      ██████████████████  181,86 ms
+  CPU Máy B (5,0 GHz, spin=0)     █████████            88,74 ms  (-51,2%, nhanh gấp 2,05x)
+
+  GPU Máy A (GTX 1060 DirectML)   ████████████████████████████████  31,80 ms (P95 32,97)
+  GPU Máy B (CUDA thuần, 5,0 GHz) ██████████████████████            22,23 ms (P95 24,98)
+  GPU Máy B (CUDA + PAD CPU)      █████████████████████             21,31 ms (P95 22,40, -33,0% / 1,49x vs Máy A)
+```
+
+- **Chế độ CPU (`allow_spinning=0`, 100 khung):** Hạ xuống **`88,74 ms`** (`~11,3 khung/giây` thuần CPU), nhanh gấp **`2,90×`** so với `allow_spinning=1` (`257,63 ms`) trên cùng lượt đo và nhanh gấp **`2,05×`** (`−51,2%`) so với `i5-10400F` (`181,86 ms`) ở cả ba bước (`SCRFD 44,00` vs `94,62 ms`, `ArcFace 38,72` vs `78,83 ms`, `PAD 2,70` vs `4,10 ms`).
+- **Chế độ GPU & Lai (`100` khung):** CUDA thuần đạt **`22,23 ms`** (`−21,1%` so với lượt `4,9 GHz` có tải nền), còn cấu hình lai **`FACE_DEVICE=cuda` + `FACE_PAD_DEVICE=cpu`** đạt **`21,31 ms`** (`P95: 22,40 ms`, `~46,9 khung/giây` lý thuyết đơn luồng — nhanh hơn **33,0%** / `1,49×` so với GTX 1060 DirectML; riêng ArcFace đạt **`4,78 ms`**, nhanh gấp **`2,32×`**). Nhiệt độ GPU ngay sau lượt đo chỉ `42,1°C` (quạt `48%`, xung `2.010 MHz`, VRAM `507 MiB`).
+- **Lưu ý khoa học khi tách nguyên nhân:** Mức cải thiện `−21,9%` trên CPU (`113,65 → 88,74 ms`) và `−21,1%` trên CUDA (`28,17 → 22,23 ms`) lớn hơn nhiều so với mức tăng xung danh định `+2%` (`4,9 → 5,0 GHz`), phản ánh tác động đồng thời của việc **tắt Tjunction offset** (giữ xung thực ổn định dưới tải AVX2), **nâng xung `5,0 GHz`** và **tải nền hệ thống sạch hơn sau khởi động lại** (VRAM nền `529 MiB` vs `2.298 MiB`); không quy kết toàn bộ mức giảm cho riêng một yếu tố đơn lẻ.
+
 ## Kết quả tải 900 giây với AI giả lập
 
 | Máy | Giây | Yêu cầu | Yêu cầu/giây | P50 (ms) | P95 (ms) | Lớn nhất (ms) |
