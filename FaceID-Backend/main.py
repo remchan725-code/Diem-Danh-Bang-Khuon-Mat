@@ -1,9 +1,10 @@
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing, contextmanager
 import base64
 import hashlib
 import json
 import os
 import uuid
+from threading import BoundedSemaphore
 import numpy as np
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,19 +19,52 @@ from biometrics import KeyRing, nearest
 from fastapi import Depends
 from fastapi.responses import JSONResponse
 from teacher_auth import Reviewer, current_reviewer
-from db import close_scan_pool, get_connection, scan_connection
+from db import (MAX_REQUESTS, close_scan_pool, cooling_down, database_deadlines,
+                get_connection, scan_connection)
 from teacher_auth import AdminDep, StudentDep, TeacherDep
 from liveness import HeadChallenge, pad_threshold, passes_pad
  
 @asynccontextmanager
 async def lifespan(app):
-    try:
-        yield
-    finally:
-        close_scan_pool()
+    with database_deadlines():
+        try:
+            yield
+        finally:
+            close_scan_pool()
 
 
 app = FastAPI(title="He thong diem danh - Backend API", lifespan=lifespan)
+
+
+class DatabaseAdmission:
+    """Reject excess work before reading frames or occupying worker threads."""
+    def __init__(self, app):
+        self.app = app
+        self.slots = BoundedSemaphore(MAX_REQUESTS)
+
+    async def __call__(self, scope, receive, send):
+        if (scope["type"] != "http" or scope["method"] == "OPTIONS"
+                or not scope["path"].startswith("/api/v1/")):
+            return await self.app(scope, receive, send)
+        if cooling_down() or not self.slots.acquire(blocking=False):
+            response = JSONResponse({"detail": "Hệ thống đang bận. Vui lòng thử lại sau."},
+                                    status_code=503, headers={"Retry-After": "2"})
+            return await response(scope, receive, send)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            self.slots.release()
+
+
+app.add_middleware(DatabaseAdmission)
+
+
+@app.exception_handler(psycopg2.InterfaceError)
+@app.exception_handler(psycopg2.OperationalError)
+async def database_unavailable(request, exc):
+    # No retry hint here: an interrupted write may already have committed.
+    return JSONResponse({"detail": "Dịch vụ dữ liệu tạm thời gián đoạn. Hãy kiểm tra lại trạng thái."},
+                        status_code=503)
 
 
 @app.exception_handler(ai_core_client.InferenceBusy)
@@ -789,7 +823,8 @@ def _record_faces(conn, payload, teacher, challenge_key, faces):
 
     except pg_errors.OperationalError:
         # Mất kết nối DB, timeout, server down
-        conn.rollback()
+        if not conn.closed:
+            conn.rollback()
         raise HTTPException(status_code=503, detail="Database khong san sang") from None
     except pg_errors.IntegrityError:
         # Vi phạm constraint (NOT NULL, CHECK, ...)
@@ -858,9 +893,21 @@ def thu_hoi_phien(session_id: uuid.UUID, teacher: TeacherDep):
     return _close_teacher_session(teacher, str(session_id))
 
 
+@contextmanager
+def _round_connection():
+    # Dedicated connection. Closing discards unfinished writes. A lost COMMIT
+    # reply can still mean success, so let the client reconcile before retrying.
+    try:
+        with closing(get_connection()) as conn:
+            yield conn
+    except (psycopg2.OperationalError, psycopg2.InterfaceError):
+        raise HTTPException(503, "Kết nối cơ sở dữ liệu bị gián đoạn. "
+                            "Hãy kiểm tra lại trạng thái đợt điểm danh.") from None
+
+
 @app.get("/api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh")
 def lay_trang_thai_ca(ca_hoc_id: int, teacher: TeacherDep):
-    with closing(get_connection()) as conn, conn.cursor() as cur:
+    with _round_connection() as conn, conn.cursor() as cur:
         teacher.require_session(cur, ca_hoc_id)
         cur.execute("""
             SELECT d.loai, d.trang_thai, d.mo_luc, d.dong_luc,
@@ -882,9 +929,7 @@ def lay_trang_thai_ca(ca_hoc_id: int, teacher: TeacherDep):
 @app.post("/api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh/{loai}/mo")
 def mo_dot_diem_danh(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"], teacher: TeacherDep,
                     mo_luc: str | None = None):
-    conn = get_connection()
-    try:
-        cur = conn.cursor()
+    with _round_connection() as conn, conn.cursor() as cur:
         teacher.require_session(cur, ca_hoc_id, exclusive=True)
         if da_chot_ca(cur, ca_hoc_id):
             raise HTTPException(409, "Ca học đã chốt đủ hai lượt, không thể mở lại")
@@ -911,11 +956,6 @@ def mo_dot_diem_danh(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"], teach
             raise HTTPException(409, "Đợt điểm danh đang mở")
         conn.commit()
         return {"id": row[0], "ca_hoc_id": ca_hoc_id, "loai": loai, "trang_thai": "mo"}
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
 
 
 @app.get("/api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh/{loai}/hang-cho")
@@ -942,9 +982,7 @@ def lay_hang_cho(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"], teacher: 
 @app.post("/api/v1/ca-hoc/{ca_hoc_id}/dot-diem-danh/{loai}/xac-nhan")
 def xac_nhan_dot_diem_danh(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"], teacher: TeacherDep,
                           mo_luc: str | None = None):
-    conn = get_connection()
-    try:
-        cur = conn.cursor()
+    with _round_connection() as conn, conn.cursor() as cur:
         # Serialize both rounds so concurrent confirmations cannot miss finalization.
         lop_id = teacher.require_session(cur, ca_hoc_id, exclusive=True)
         cur.execute(
@@ -990,11 +1028,8 @@ def xac_nhan_dot_diem_danh(ca_hoc_id: int, loai: Literal["dau_gio", "cuoi_gio"],
                        is_synced = FALSE""", (ca_hoc_id, lop_id, lop_id))
         conn.commit()
         return {"ca_hoc_id": ca_hoc_id, "loai": loai, "xac_nhan": len(sinh_vien_ids), "trang_thai": "dong"}
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
+
+
 @app.get("/api/v1/lop-hoc")
 def danh_sach_lop_hoc(teacher: TeacherDep):
     """Cho UI đổ vào dropdown chọn lớp ở màn hình 'Bắt đầu ca'."""

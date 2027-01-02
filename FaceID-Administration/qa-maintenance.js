@@ -1,17 +1,20 @@
-// Empty, disposable PostgreSQL. No application, GoTrue or browser sessions.
+// Disposable PostgreSQL. Mixed mode uses in-process FastAPI with synthetic sessions.
 import {execFileSync,spawn} from 'node:child_process'
 import {once} from 'node:events'
+import {createInterface} from 'node:readline'
 import {resolve} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import assert from 'node:assert/strict'
 
 const docker=(...args)=>execFileSync('docker',args,{encoding:'utf8'}).trim()
-const pg=docker('run','--rm','-d','--tmpfs','/var/lib/postgresql/data',
- '-v',resolve('../FaceID-Database')+':/schema:ro','-e','POSTGRES_HOST_AUTH_METHOD=reject',
- '-e','POSTGRES_PASSWORD='+crypto.randomUUID(),'--entrypoint','bash','pgvector/pgvector:pg16','-ec',
+const mixed=process.argv.includes('--mixed')
+const password=crypto.randomUUID()
+const pg=docker('run','--rm','-d',...(mixed?['-p','127.0.0.1::5432','-v','/var/lib/postgresql/data']:['--tmpfs','/var/lib/postgresql/data']),
+ '-v',resolve('../FaceID-Database')+':/schema:ro','-e','POSTGRES_HOST_AUTH_METHOD=scram-sha-256',
+ '-e','POSTGRES_PASSWORD='+password,'--entrypoint','bash','pgvector/pgvector:pg16','-ec',
  `apt-get update -qq
  apt-get install -y -qq --no-install-recommends postgresql-16-cron
- exec docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1 -c shared_preload_libraries=pg_cron -c cron.database_name=postgres -c cron.use_background_workers=on`)
+ ${mixed?'':'exec '}docker-entrypoint.sh postgres -c listen_addresses=${mixed?'*':'127.0.0.1'} -c shared_preload_libraries=pg_cron -c cron.database_name=postgres -c cron.use_background_workers=on${mixed?' & wait $! || true; exec sleep infinity':''}`)
 const sql=input=>execFileSync('docker',['exec','-i',pg,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','postgres'],
  {input,encoding:'utf8'}).trim()
 async function until(fn,seconds=20){
@@ -39,11 +42,55 @@ try{
  assert.equal(sql("SELECT count(*) FROM phiengiangvien WHERE system_reason='auth_end'"),'1')
  assert.equal(sql("SELECT report->>'closed' FROM faceid_security.maintenance"),'0')
  if(process.argv.includes('--reliability'))await reliability(job)
+ if(mixed)await mixedLoad(job)
  sql("SET ROLE faceid_maintenance; SELECT cron.unschedule('faceid-security-maintenance')")
  assert.equal(sql("SELECT count(*) FROM cron.job WHERE "+job),'0')
  console.log('pg_cron OK: one named job, automatic reconciliation without logins, repeat run, unschedule')
 }finally{
  docker('stop','-t','3',pg)
+}
+
+async function mixedLoad(job){
+ sql("SELECT cron.alter_job(jobid, active := false) FROM cron.job WHERE "+job)
+ await delay(3000)
+ await until(()=>sql("SELECT count(*) FROM cron.job_run_details WHERE end_time IS NULL")==='0')
+ sql(String.raw`\i /schema/schema_postgres.sql`)
+ seedHistory()
+ const port=docker('port',pg,'5432').split(':').at(-1)
+ const python=resolve(process.platform==='win32'?'../.venv/Scripts/python.exe':'../.venv/bin/python')
+ const child=spawn(python,['-u','../tests/qa_mixed.py',port],{
+  windowsHide:true,stdio:['pipe','pipe','inherit'],env:{...process.env,DB_PASSWORD:password,PYTHONIOENCODING:'utf-8'}})
+ const exit=once(child,'exit')
+ let restarted=false, paused=false, resumed=false
+ try{
+  for await(const line of createInterface({input:child.stdout})){
+   if(line==='PAUSE'){
+    assert.ok(restarted && !paused && !resumed)
+    docker('pause',pg)
+    paused=true
+    child.stdin.write('PAUSED\n')
+    continue
+   }
+   if(line==='RESUME'){
+    assert.ok(paused)
+    docker('unpause',pg)
+    paused=false
+    resumed=true
+    child.stdin.end('READY\n')
+    continue
+   }
+   if(line!=='RESTART'){console.log(line);continue}
+   assert.equal(restarted,false)
+   restarted=true
+   docker('exec','-u','postgres',pg,'pg_ctl','-D','/var/lib/postgresql/data','restart','-m','immediate','-w','-l','/tmp/restart.log')
+   child.stdin.write('READY\n')
+  }
+  assert.equal((await exit)[0],0)
+  assert.ok(restarted && resumed)
+ }finally{
+  if(child.exitCode===null)child.kill()
+  if(paused)docker('unpause',pg)
+ }
 }
 
 // Keep an independent transaction open until the competing worker has returned.
@@ -122,7 +169,7 @@ async function reliability(job){
  benchmark(role,snapshot)
 }
 
-function benchmark(role,snapshot){
+function seedHistory(){
  // Historical import into this disposable fixture only. Keep the FK and checks enabled.
  sql(`BEGIN;
   ALTER TABLE phiengiangvien DISABLE TRIGGER mark_concurrent;
@@ -138,6 +185,10 @@ function benchmark(role,snapshot){
   COMMIT;
   ALTER TABLE phiengiangvien ENABLE TRIGGER mark_concurrent;
   ANALYZE phiengiangvien; ANALYZE auth.sessions;`)
+}
+
+function benchmark(role,snapshot){
+ seedHistory()
  const times=[]
  for(let i=0;i<6;i++){
   assert.equal(sql(role+'SELECT faceid_security.maintain()'),'ok')

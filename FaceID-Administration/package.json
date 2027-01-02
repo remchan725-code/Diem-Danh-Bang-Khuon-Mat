@@ -8,6 +8,7 @@
     "test:security": "node qa-auth.js --security",
     "test:maintenance": "node qa-maintenance.js",
     "test:reliability": "node qa-maintenance.js --reliability",
+    "test:mixed": "node qa-maintenance.js --mixed",
     "test:load": "node qa-auth.js --load",
     "test:faces": "node qa-auth.js --faces",
     "test:faces:ai": "node qa-auth.js --faces --ai",
