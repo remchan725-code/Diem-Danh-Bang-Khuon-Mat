@@ -65,16 +65,16 @@ Phiên đo phân bổ phép tính độc lập ghi nhận SCRFD có 105 sự ki�
 
 ### Đối chiếu trên NVIDIA CUDA (RTX 2060 SUPER, 02/01/2027)
 
-Đo bổ sung ngày 02/01/2027 trên Windows, Intel Core i7-9700K @ 3,60 GHz, NVIDIA GeForce RTX 2060 SUPER 8 GB (trình điều khiển `621.47`), Python `3.14.7`, `onnxruntime-gpu 1.32.0`. Dùng nguyên kịch bản `tools/benchmark_ai_core.py --device cuda|cpu --iterations 100 --profile` trên cùng bộ ảnh nhiễu tổng hợp `640 × 480` (8 khung làm nóng, 100 khung đo mỗi cấu hình; RSS lấy từ `WorkingSetSize` qua `K32GetProcessMemoryInfo` do môi trường đo ngoại tuyến không cài sẵn `psutil`).
+Đo bổ sung ngày 02/01/2027 trên Windows, Intel Core i7-9700K ép xung `4,9 GHz` all-core (tên thiết bị Windows mặc định ghi `3,60 GHz`), NVIDIA GeForce RTX 2060 SUPER 8 GB (trình điều khiển `621.47`), Python `3.14.7`, `onnxruntime-gpu 1.32.0`. Dùng nguyên kịch bản `tools/benchmark_ai_core.py --device cuda|cpu --iterations 100 --profile` trên cùng bộ ảnh nhiễu tổng hợp `640 × 480` (8 khung làm nóng, 100 khung đo mỗi cấu hình; RSS lấy từ `WorkingSetSize` qua `K32GetProcessMemoryInfo` do môi trường đo ngoại tuyến không cài sẵn `psutil`).
 
 | Thiết bị (`ORT 1.32.0`) | Cấu hình | Trung bình (ms) | P50 (ms) | P95 (ms) | RSS cuối lượt (MiB) |
 |---|---|---:|---:|---:|---:|
 | GPU CUDA (RTX 2060 SUPER) | Ban đầu (5 mô hình + PAD) | 43,46 | 42,12 | 50,64 | 1.180,4 |
 | GPU CUDA (RTX 2060 SUPER) | Tối ưu (2 mô hình + PAD) | 28,17 | 27,56 | 32,97 | 1.102,7 |
-| CPU (i7-9700K) | Ban đầu (5 mô hình + PAD) | 680,33 | 681,49 | 871,38 | 678,5 |
-| CPU (i7-9700K) | Tối ưu (2 mô hình + PAD) | 330,04 | 323,66 | 398,42 | 510,5 |
+| CPU (i7-9700K 4,9 GHz) | Ban đầu (5 mô hình + PAD) | 680,33 | 681,49 | 871,38 | 678,5 |
+| CPU (i7-9700K 4,9 GHz) | Tối ưu (2 mô hình + PAD) | 330,04 | 323,66 | 398,42 | 510,5 |
 
-| Thời gian trung bình sau tối ưu | CPU i7-9700K (ms) | GPU CUDA RTX 2060 SUPER (ms) |
+| Thời gian trung bình sau tối ưu | CPU i7-9700K 4,9 GHz (ms) | GPU CUDA RTX 2060 SUPER (ms) |
 |---|---:|---:|
 | Phát hiện SCRFD (`det_10g`) | 168,39 | 13,54 |
 | Trích đặc trưng ArcFace (`w600k_r50`) | 154,54 | 5,96 |
@@ -83,6 +83,46 @@ Phiên đo phân bổ phép tính độc lập ghi nhận SCRFD có 105 sự ki�
 - Bỏ 3 mô hình phụ giúp giảm **35,2%** độ trễ trung bình trên GPU CUDA và **51,5%** trên CPU; sai khác tuyệt đối lớn nhất trên 8 khung đối chứng giữa hai cấu hình là **0,0** ở cả hai thiết bị.
 - Trên cùng máy sau tối ưu, GPU CUDA nhanh gấp **11,72 lần** CPU (ArcFace nhanh gấp `25,9×`, SCRFD nhanh gấp `12,4×`). Riêng mô hình nhỏ PAD (`128 × 128`) chạy CPU (`3,23 ms`) nhanh hơn CUDA (`4,89 ms`) do chi phí truyền dữ liệu và khởi chạy kernel GPU.
 - Phân bổ phép tính độc lập (`--profile`) xác nhận `det_10g.onnx` chạy `141` nút CUDA / `12` nút CPU, `w600k_r50.onnx` chạy `130` nút CUDA và `anti-spoof-mn3.onnx` chạy `236` nút CUDA. Nhiệt độ GPU đo bằng `nvidia-smi` tăng từ `40,7°C` (quạt `45%`, `2.298 MiB`) trước khi đo lên `46,6°C` (quạt `49%`, `1.995 MHz`, `2.311 MiB`) ngay sau lượt CUDA.
+
+### So sánh trực quan giữa 2 máy đo AI Core
+
+Bảng đặt cạnh nhau cùng một bài đo `tools/benchmark_ai_core.py --iterations 100` (giá trị ms càng **nhỏ** càng nhanh):
+
+| Tiêu chí | Máy A (01/01/2027)<br>i5-10400F · GTX 1060 5 GB<br>DirectML · ORT `1.24.4` | Máy B (02/01/2027)<br>i7-9700K `4,9 GHz` OC · RTX 2060 SUPER 8 GB<br>CUDA · ORT `1.32.0` | Chênh lệch (B so với A) |
+|---|---:|---:|---:|
+| **GPU — Ban đầu** (5 mô hình + PAD) | 46,11 ms (`P95: 48,99`) | 43,46 ms (`P95: 50,64`) | **−5,7%** (`−2,65 ms`) |
+| **GPU — Tối ưu** (2 mô hình + PAD) | 31,80 ms (`P50: 31,72` · `P95: 32,97`) | **28,17 ms** (`P50: 27,56` · `P95: 32,97`) | **−11,4%** (nhanh hơn `1,13×`) |
+| └ SCRFD (GPU tối ưu) | 14,70 ms | **13,54 ms** | **−7,9%** (nhanh hơn `1,09×`) |
+| └ ArcFace (GPU tối ưu) | 11,10 ms | **5,96 ms** | **−46,3%** (nhanh hơn `1,86×`) |
+| └ PAD `128×128` (GPU tối ưu) | **2,33 ms** | 4,89 ms | **+109,9%** (`+2,56 ms`) |
+| **Giảm độ trễ khi tối ưu (GPU)** | −31,0% | **−35,2%** | Giảm thêm `4,2 điểm %` |
+| **RSS cuối lượt (GPU tối ưu)** | **626,4 MiB** | 1.102,7 MiB | `+476,3 MiB` (ngữ cảnh CUDA/cuDNN) |
+| **CPU — Ban đầu** (5 mô hình + PAD) | **288,43 ms** (`P95: 319,21`) | 680,33 ms (`P95: 871,38`) | `+135,9%` |
+| **CPU — Tối ưu** (2 mô hình + PAD) | **181,86 ms** (`P50: 175,07` · `P95: 223,96`) | 330,04 ms (`P50: 323,66` · `P95: 398,42`) | `+81,5%` |
+| └ SCRFD / ArcFace / PAD (CPU tối ưu) | `94,62` / `78,83` / `4,10 ms` | `168,39` / `154,54` / **`3,23 ms`** | PAD CPU nhanh hơn `−21,2%` |
+| **Giảm độ trễ khi tối ưu (CPU)** | −36,9% | **−51,5%** | Giảm thêm `14,6 điểm %` |
+| **Tăng tốc GPU so với CPU (cùng máy)** | `5,72×` | **`11,72×`** | GPU CUDA tạo cách biệt lớn hơn |
+| **Sai khác số học (Ban đầu vs Tối ưu)** | `0,0` | `0,0` | Tương đương tuyệt đối |
+
+```text
+Độ trễ trung bình GPU sau tối ưu (ms/khung — thanh càng ngắn càng nhanh):
+  Tổng pipeline  | A (GTX 1060 DML)  ████████████████████████████████ 31,80 ms
+                 | B (RTX 2060S CUDA)████████████████████████████     28,17 ms  (-11,4%)
+  SCRFD          | A (GTX 1060 DML)  ███████████████                  14,70 ms
+                 | B (RTX 2060S CUDA)██████████████                   13,54 ms  (-7,9%)
+  ArcFace        | A (GTX 1060 DML)  ███████████                      11,10 ms
+                 | B (RTX 2060S CUDA)██████                            5,96 ms  (-46,3%)
+  PAD (128x128)  | A (GTX 1060 DML)  ██                                2,33 ms
+                 | B (RTX 2060S CUDA)█████                             4,89 ms  (+109,9%)
+
+Độ trễ tổng CPU vs GPU sau tối ưu (mỗi 1 khối ≈ 10 ms):
+  A · GPU DirectML  ███                                31,80 ms
+  B · GPU CUDA      ███                                28,17 ms
+  A · CPU i5-10400F ██████████████████                181,86 ms
+  B · CPU i7-9700K  █████████████████████████████████ 330,04 ms
+```
+
+- **Tóm tắt nhanh:** (1) Tối ưu bỏ 3 mô hình phụ phát huy hiệu quả rõ trên cả hai máy (`−31,0%` đến `−51,5%`) với sai khác `0,0`; (2) Ở mô hình nặng nhất **ArcFace**, RTX 2060 SUPER CUDA (`5,96 ms`) nhanh gần gấp đôi GTX 1060 DirectML (`11,10 ms`), kéo tổng độ trễ GPU xuống `28,17 ms` (`~35,5 khung/giây` lý thuyết đơn luồng); (3) Ở mô hình nhẹ **PAD (`128×128`)**, CUDA bị hao phí khởi chạy kernel (`4,89 ms`) nên chạy chậm hơn cả CPU trên cùng máy (`3,23 ms`) lẫn DirectML (`2,33 ms`); (4) Thời gian CPU trên Máy B cao hơn Máy A dù xung nhịp `4,9 GHz` — chưa tách riêng được nguyên nhân giữa phiên bản ORT (`1.32.0` vs `1.24.4`), cấu trúc luồng (`8 nhân / 8 luồng` vs `6 nhân / 12 luồng`) và tải nền.
 - **Giới hạn đối chiếu:** Hai máy thử khác đồng thời CPU, GPU, phiên bản ONNX Runtime (`1.24.4` DirectML vs `1.32.0` CUDA) và tải nền hệ thống, nên số liệu chỉ dùng đối chiếu hiệu năng thực tế giữa hai cấu hình triển khai, không quy kết thuần túy cho một yếu tố đơn lẻ và không phản ánh độ chính xác nhận diện hay độ trễ mạng/CSDL.
 
 ## Kết quả tải 900 giây với AI giả lập
