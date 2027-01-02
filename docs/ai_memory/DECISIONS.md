@@ -1,6 +1,6 @@
 # DECISIONS — Các Quyết Định Kiến Trúc Cốt Lõi (ADR)
 
-> **Cập nhật lần cuối:** 2027-01-01 (21:15)
+> **Cập nhật lần cuối:** 2027-01-02 (19:05)
 >
 > **Quy tắc file này:** Lưu *tại sao* nhóm chọn một thiết kế để AI Agent mới không tự ý "cải tiến ngược" phá vỡ thỏa thuận của nhóm hoặc góp ý GVHD. Chỉ giữ ADR còn hiệu lực (hoặc đánh dấu `Superseded`), giữ **≤ 180 dòng**.
 
@@ -83,7 +83,14 @@
 ## ADR-16: Chống Quá Tải AI, Đồng Bộ Ca Đa Thiết Bị & Vòng Đời Phiên Xuyên Suốt (Mục 11.1–11.13)
 - **Ngày:** 2027-01-01 (commits `93eccb9`, `a6df419`, `docs/thu-tai-gpu.md`, `docs/bao-mat-phien.md`)
 - **Quyết định:**
-  1. AI Core giới hạn 1 luồng suy luận + hàng đợi `FACE_AI_CAPACITY=16`, đầy trả `503 + Retry-After: 1` (không ghi lỗi sinh trắc học); Client giữ preview, giãn nhịp `2/4/8/16s` + jitter, đồng bộ ca mỗi 3 giây, **không tự lặp lại lệnh mở/chốt khi mất phản hồi** (chỉ đọc lại và đối chiếu `mo_luc`).
+  1. AI Core giới hạn 1 luồng suy luận + hàng đợi `FACE_AI_CAPACITY=16`, đầy trả `503 + Retry-After: 1`; Client giữ preview, giãn nhịp `2/4/8/16s` + jitter, đồng bộ ca mỗi 3 giây, **không tự lặp lại lệnh mở/chốt khi mất phản hồi** (chỉ đọc lại và đối chiếu `mo_luc`).
   2. Quản lý phiên tập trung 3 vai trò qua `PhienGiangVien` + `faceid_security.guard()` (`pgrst.db_pre_request`) + xác minh lại trước ghi sau AI ở FastAPI và Vercel API; không lưu mật khẩu/token/ảnh vào sổ phiên.
-  3. Đối soát `auth.sessions` ghi `auth_end` (chạy theo phiên và qua tác vụ `pg_cron` 5 phút dưới vai trò giới hạn quyền `faceid_maintenance` không quyền bảng trực tiếp); mất tín hiệu `>= 24h` chỉ cảnh báo (cho phép nối lại khi còn quyền), web mất kiểm tra phiên `>= 60s` khóa màn hình chờ xác minh lại, nhật ký đóng `>= 90 ngày` chỉ thống kê/lọc và **không tự xóa**.
-- **Lý do:** Giữ nhất quán dữ liệu khi nhiều thiết bị thao tác đồng thời hoặc đứt mạng, chặn phiên đã thu hồi ngay cả sau làm mới token, và tránh xóa nhầm bằng chứng thu hồi/audit.
+  3. Đối soát `auth.sessions` ghi `auth_end` (theo phiên và qua `pg_cron` 5 phút dưới vai trò giới hạn quyền `faceid_maintenance`); mất tín hiệu `>= 24h` chỉ cảnh báo, web mất kiểm tra phiên `>= 60s` khóa màn hình chờ xác minh lại, nhật ký đóng `>= 90 ngày` chỉ thống kê/lọc và **không tự xóa**.
+- **Lý do:** Giữ nhất quán dữ liệu khi nhiều thiết bị thao tác đồng thời hoặc đứt mạng, chặn phiên đã thu hồi ngay cả sau làm mới token và tránh xóa nhầm bằng chứng audit.
+
+## ADR-17: Tự Phục Hồi Pool DB, Giới Hạn Quá Tải Backend & Giãn Nhịp Đọc Có Jitter (Mục 11.14–11.18)
+- **Ngày:** 2027-01-02 (commits `4dd76b7`, `6935102`, `docs/benchmarks/tai-hon-hop.md`)
+- **Quyết định:**
+  1. `FaceID-Backend/db.py` chạy `SELECT 1` khi mượn kết nối từ pool để tự loại kết nối chết; đặt giới hạn mặc định `FACE_DB_MAX_REQUESTS=32` (`503 + Retry-After: 2`), `FACE_DB_STATEMENT_MS=5000`, `FACE_DB_IO_MS=8000` (qua FastAPI lifespan) và tạm nghỉ `2s` khi DB hết hạn I/O/mở kết nối thất bại.
+  2. `FaceID-Client/read_retry.py` giãn nhịp đọc trạng thái ca/phiên `1–2`/`2–4`/`4–8`/`8–16s` cộng jitter ngẫu nhiên và tôn trọng `Retry-After`; GET theo thao tác người dùng thử lại tối đa 1 lần; **không bao giờ tự phát lại POST**; đổi ca hoặc đăng xuất hủy sạch lịch chờ cũ.
+- **Lý do:** Chống hiệu ứng đổ xô (thundering herd) khi nhiều máy cùng kết nối lại sau sự cố DB/mạng mà vẫn bảo toàn tuyệt đối chống ghi trùng.

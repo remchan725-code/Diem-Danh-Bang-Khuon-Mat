@@ -72,6 +72,7 @@ class _FakeAttendanceCursor:
 class _FakeConn:
     def __init__(self, cursor):
         self._cursor = cursor
+        self.closed = 0
         self.committed = False
         self.rolled_back = False
 
@@ -85,7 +86,7 @@ class _FakeConn:
         self.rolled_back = True
 
     def close(self):
-        pass
+        self.closed = 1
 
 
 class AttendanceEdgeCaseTests(unittest.TestCase):

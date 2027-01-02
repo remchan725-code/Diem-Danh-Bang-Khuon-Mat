@@ -1,6 +1,6 @@
 # ARCHITECTURE — Bản Đồ Kỹ Thuật Hệ Thống (Cho AI Agent)
 
-> **Cập nhật lần cuối:** 2027-01-01 (21:15, đồng bộ tới commit `a6df419` — Mục `11.1–11.13`, Mục `14`, Offline SQLite)
+> **Cập nhật lần cuối:** 2027-01-02 (19:05, đồng bộ tới commit `6935102` — Mục `11.14–11.18`)
 >
 > **Quy tắc file này:** Mô tả chính xác kiến trúc, schema, API và lệnh chạy **hiện đang tồn tại trong code**. Luôn cập nhật in-place khi thêm/đổi bảng, endpoint hoặc file lõi; giữ **≤ 220 dòng**.
 
@@ -12,11 +12,11 @@
 [Web Chung 3 Vai Trò: FaceID-Administration]  ──(Supabase JS + RLS + RPC + pre-request guard)──► [Supabase: vvholtqyeyvvgcjyfsqq]
   (Vanilla JS ESM + Vite 8 + Vercel Python)                                                      (PostgreSQL + pgvector + Auth + RLS)
     └── /api/v1/yeu-cau-khuon-mat.py (same-origin CPU ONNX buffalo_l) ──► face_submission_create()          ▲
-                                                                                                            │ (psycopg2 / optional pool)
+                                                                                                            │ (psycopg2 pool + SELECT 1 + deadlines)
 [FaceID-Client: PyQt6 Desktop]  ──(Supabase Auth JWT)───────────────────────────────────────────────────────┤
-  (Mã SV Pha 1 / Camera bất đồng bộ + 3s sync + backoff 503 + Quản lý phiên + Ngoại tuyến SQLite 2 lượt)    │
-         └──(Bearer JWT, HTTP :8000 / HTTPS ngoài local)──► [FaceID-Backend: FastAPI :8000 + teacher_auth + liveness + biometrics]
-                                                                    │ (HTTP :8001, 1 luồng suy luận, hàng đợi 16 → 503 Retry-After)
+  (Mã SV / Camera bất đồng bộ + read_retry 1–16s + 3s sync + Quản lý phiên + Ngoại tuyến SQLite 2 lượt)     │
+         └──(Bearer JWT, HTTP :8000 / HTTPS ngoài local)──► [FaceID-Backend: FastAPI :8000 (max 32 req, 503 Retry-After: 2)]
+                                                                    │ (HTTP :8001, 1 luồng suy luận, hàng đợi 16 → 503 Retry-After: 1)
                                                                     ▼
                                                             [ai_service: SCRFD + ArcFace + quality + anti-spoof-mn3]
 ```
@@ -24,8 +24,8 @@
 | Thư mục | Vai trò | Công nghệ chính | Ghi chú quan trọng |
 | :--- | :--- | :--- | :--- |
 | `FaceID-Database/` | Schema, migration, RPC quản trị, bảo mật phiên, kiểm tra hợp đồng, Docker Compose | PostgreSQL 16 + `pgvector`, `pg_cron`, Supabase RLS/RPC | Cloud ở **Mục 10** (`20261229102514` + `face_submit.sql`); trên `main` có thêm 4 gói chờ phát hành (`10.1`, `link_auth_email`, `14`, `11.8–11.13`) và `check_web_contract.sql` |
-| `FaceID-Backend/` | API điểm danh/quản trị/phiên (**19/19 route** auth + session check), so khớp RAM, pool kết nối, chống giả mạo, AI service | Python 3.12+, FastAPI, `psycopg2`, `cryptography`, `insightface`, `onnxruntime` | `:8000` (`teacher_auth.py`, `liveness.py`, `biometrics.py`, `db.py` có `DB_SSLMODE` + `FACE_SCAN_POOL_SIZE` mặc định `0`); `:8001` (`ai_service/{insightface_run,passive,runtime_providers}.py` SCRFD+ArcFace, `FACE_AI_CAPACITY=16`, CUDA/ROCm/DirectML/CoreML → CPU) |
-| `FaceID-Client/` | Ứng dụng máy điểm danh desktop (Online đa thiết bị + Offline SQLite) | PyQt6 (`ApiTaskWorker`, `GuiMaWorker`, `camera_worker.py` bất đồng bộ), OpenCV, SQLite + Fernet (`LOCAL_FERNET_KEY`) | Đồng bộ trạng thái ca mỗi 3s + đối chiếu `mo_luc` + xử lý `409`/mất mạng + backoff `503` `2/4/8/16s` + quản lý/thu hồi phiên từ xa + chế độ **Ngoại tuyến SQLite 2 lượt** & đồng bộ hàng chờ; `mock_api_client.py` giữ đủ `--mock` |
+| `FaceID-Backend/` | API điểm danh/quản trị/phiên (**19/19 route** auth + session check), tự phục hồi pool DB, chặn quá tải, so khớp RAM, chống giả mạo, AI service | Python 3.12+, FastAPI, `psycopg2`, `cryptography`, `insightface`, `onnxruntime` | `:8000` (`teacher_auth.py`, `liveness.py`, `biometrics.py`, `db.py` có `SELECT 1` pool health check, `FACE_DB_STATEMENT_MS=5000`, `FACE_DB_IO_MS=8000`, `FACE_DB_MAX_REQUESTS=32`, nghỉ 2s khi DB treo, `FACE_SCAN_POOL_SIZE` mặc định `0`); `:8001` (`ai_service/{insightface_run,passive,runtime_providers}.py` SCRFD+ArcFace, `FACE_AI_CAPACITY=16`, CUDA/ROCm/DirectML/CoreML → CPU) |
+| `FaceID-Client/` | Ứng dụng máy điểm danh desktop (Online đa thiết bị + Offline SQLite) | PyQt6 (`ApiTaskWorker`, `GuiMaWorker`, `camera_worker.py` bất đồng bộ, `read_retry.py`), OpenCV, SQLite + Fernet (`LOCAL_FERNET_KEY`) | Giãn nhịp đọc ca/phiên `1–2`/`2–4`/`4–8`/`8–16s` + jitter + `Retry-After`, GET thao tác thử lại tối đa 1 lần, không tự phát lại POST; đồng bộ ca 3s + `mo_luc` + `409`; quản lý/thu hồi phiên; chế độ **Ngoại tuyến SQLite 2 lượt** & đồng bộ hàng chờ; `mock_api_client.py` đủ `--mock` |
 | `FaceID-Administration/` | 1 web chung 3 vai trò *(trong monorepo)* | Vanilla JS (ESM), Vite `8.4.6`, `@supabase/supabase-js`, `write-excel-file`, Playwright, Vercel Python API | Production `https://diem-danh-bang-khuon-mat.vercel.app/` ghim **`260cef2`** (`Ignored Build Step`); 11 màn hình/tab (gồm **`Bảo mật`** `security.js` & tab con **`Xác thực AI`** `auth_logs.js`) + `/api/v1/yeu-cau-khuon-mat.py` + `biometric_keys.py` |
 | `tools/` | Thu mẫu, benchmark AI/PAD & sao lưu/chuyển đổi sinh trắc học | Python, PyQt6, `insightface`, `onnxruntime`, `cryptography` | Thực nghiệm (`pad_calibration`, `liveness_lab`, `benchmark_ai_core`, `face_benchmark`, `face_trials`, `capture_faces`) + vận hành Mục 10.1/10.2 (`backup_window`, `recovery_drill`, `migrate_biometrics`, `fernet_probe`); dữ liệu ở `/face-lab/` (gitignored) |
 
@@ -61,7 +61,7 @@
 
 ## 3. Danh Sách Endpoints & AI Inference
 
-### `FaceID-Backend/main.py` (`127.0.0.1:8000`) — 19/19 route có xác thực + kiểm tra sổ phiên (`teacher_auth.py`)
+### `FaceID-Backend/main.py` (`127.0.0.1:8000`) — 19/19 route có xác thực, kiểm tra sổ phiên & giới hạn tải (`FACE_DB_MAX_REQUESTS=32`)
 - **14 route `TeacherDep`:** `GET /lop-hoc`, `GET /ca-hoc?lop_id=...` (gồm `luot_dang_mo`), `GET /sinh-vien/tra-cuu/{ma_sv}`, `POST /diem-danh/ma-sv`, `POST /diem-danh` (`FACE_LIVENESS`, `FACE_PAD_THRESHOLD=0.5`, `diem_song`, `device_id`, chặn `khong_ro_danh_tinh`, kiểm tra lại phiên trước ghi sau AI, `FACE_SCAN_POOL_SIZE`), `GET /ca-hoc/{id}/dot-diem-danh`, `POST /ca-hoc/{id}/dot-diem-danh/{loai}/mo` (`409` nếu `da_chot_ca` hoặc xung đột), `GET .../hang-cho`, `POST .../xac-nhan`, `GET /diem-danh/{id}`, `GET /lop-hoc/{id}/chuyen-can`, `GET /phien`, `POST /phien/dang-xuat`, `POST /phien/{session_id}/thu-hoi`.
 - **3 route `AdminDep` (ghi `NhatKyQuanTri`):** `POST /dang-ky-sinh-vien`, `PUT /sinh-vien/{id}/khuon-mat`, `DELETE /sinh-vien/{id}`.
 - **1 route `Reviewer` (`dev_admin` / `giang_vien` phụ trách):** `GET /yeu-cau-khuon-mat?review=...` (giải mã ảnh đối chiếu AES-256-GCM, ghi `XEM_ANH_DOI_CHIEU`).
@@ -75,23 +75,23 @@
 
 ## 4. Bản Đồ File Lõi
 
-- **Quản trị & tài liệu:** `PROTOCOL.md`, `nhật ký dự án.txt`, `docs/{phan_quyen_giang_vien,testing_instruction,face_benchmark,liveness,bao-mat-sinh-trac-hoc,hieu-nang-ai,thu-tai-gpu,bao-mat-phien}.md`, `docs/benchmarks/*`, `docs/kien-truc.html`, `docs/ai_memory/*`.
+- **Quản trị & tài liệu:** `PROTOCOL.md`, `nhật ký dự án.txt`, `docs/{phan_quyen_giang_vien,testing_instruction,face_benchmark,liveness,bao-mat-sinh-trac-hoc,hieu-nang-ai,thu-tai-gpu,bao-mat-phien}.md`, `docs/benchmarks/{gpu-*,bao-tri-phien.md,tai-hon-hop.md}`, `docs/kien-truc.html`, `docs/ai_memory/*`.
 - **Backend & AI:** `FaceID-Backend/{main,teacher_auth,liveness,biometrics,db,crypto_utils,ai_core_client}.py`, `FaceID-Backend/ai_service/{insightface_run,passive,runtime_providers}.py`.
-- **Client:** `FaceID-Client/{main_window,api_client,camera_worker,local_attendance_core,mock_api_client}.py`.
+- **Client:** `FaceID-Client/{main_window,api_client,camera_worker,read_retry,local_attendance_core,mock_api_client}.py`.
 - **Database:** `FaceID-Database/{schema_postgres,migration_2026_11_25_phase1_sync,admin_functions,student_admin,teacher_admin,class_admin,session_admin,teacher_permissions,account_admin,admin_audit,audit_scope,auth_logs,face_submit,biometric_privacy,biometric_schedule,link_auth_email,migration_teacher_sessions,web_security,security_maintenance_role,security_schedule,check_web_contract,migration_attendance_by_code,inspect_supabase_schema}.sql`, `migration_admin_from_8.psql`, `docker-compose.yml`.
 - **Web Admin:** `FaceID-Administration/{index.html,main,data,dashboard,classroom,sessions,students,teachers,accounts,audit,auth_logs,security,reports,faces,capture}.js`, `{style,security}.css`, `face_engine.py`, `biometric_keys.py`, `api/v1/yeu-cau-khuon-mat.py`, `smoke.js`, `qa-{auth,faces,load,preview,security,maintenance}.js`, `README.md`, `package.json`.
-- **Tools & Tests:** `tools/{capture_faces,face_trials,face_benchmark,liveness_lab,pad_calibration,benchmark_ai_core,backup_window,recovery_drill,migrate_biometrics,fernet_probe}.py`; 19 file `tests/test_*.py` (123 tests), `qa_biometrics.ps1`, `qa_attendance_load.py`, `qa_network_sync.py`, `face_stack.py`, `qa_certificate.py`, `admin_{migration,functions}.psql`.
+- **Tools & Tests:** `tools/{capture_faces,face_trials,face_benchmark,liveness_lab,pad_calibration,benchmark_ai_core,backup_window,recovery_drill,migrate_biometrics,fernet_probe}.py`; 21 file `tests/test_*.py` (139 tests), `qa_biometrics.ps1`, `qa_attendance_load.py`, `qa_network_sync.py`, `qa_mixed.py`, `face_stack.py`, `qa_certificate.py`, `admin_{migration,functions}.psql`.
 
 ---
 
 ## 5. Lệnh Chạy & Kiểm Thử Chuẩn (Windows PowerShell 5.1)
 
 ```powershell
-# 1. Bộ kiểm thử Python chuẩn (123 tests: 115 local + 8 PG QA) & diff check
+# 1. Bộ kiểm thử Python chuẩn (139 tests: 131 local + 8 PG QA) & diff check
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 git diff --check
 
-# 2. QA Docker sinh trắc học, đồng bộ đa thiết bị & tải điểm danh (cần Docker Desktop)
+# 2. QA Docker sinh trắc học, đồng bộ đa thiết bị (gồm test_flapping) & tải điểm danh (cần Docker Desktop)
 pwsh -NoProfile -File tests/qa_biometrics.ps1
 pwsh -NoProfile -File tests/qa_biometrics.ps1 -NetworkSync
 pwsh -NoProfile -File tests/qa_biometrics.ps1 -AttendanceLoad
@@ -99,7 +99,7 @@ pwsh -NoProfile -File tests/qa_biometrics.ps1 -AttendanceLoad
 
 # 3. Chạy dịch vụ Backend / AI Core / Client (mỗi lệnh 1 terminal)
 .\.venv\Scripts\python.exe .\FaceID-Backend\ai_service\insightface_run.py   # :8001 (FACE_DEVICE=auto|gpu|cpu, FACE_AI_CAPACITY=16)
-.\.venv\Scripts\python.exe .\FaceID-Backend\main.py                         # :8000 (uvicorn --workers 1 khi bật FACE_LIVENESS)
+.\.venv\Scripts\python.exe .\FaceID-Backend\main.py                         # :8000 (bật lifespan cho FACE_DB_IO_MS; --workers 1 khi bật liveness)
 .\.venv\Scripts\python.exe .\FaceID-Client\main_window.py                   # thêm --mock để demo UI online/offline
 
 # 4. Thực nghiệm PAD & sao lưu cô lập (docs/liveness.md & docs/bao-mat-sinh-trac-hoc.md)
@@ -107,7 +107,7 @@ pwsh -NoProfile -File tests/qa_biometrics.ps1 -AttendanceLoad
 .\.venv\Scripts\python.exe tools/pad_calibration.py --report
 .\.venv\Scripts\python.exe tools/recovery_drill.py rehearse
 
-# 5. Web Admin (trong FaceID-Administration/, dùng npm.cmd; test:auth/security/maintenance/reliability cần Docker)
+# 5. Web Admin (trong FaceID-Administration/, dùng npm.cmd; test:auth/security/maintenance/reliability/mixed cần Docker)
 npm.cmd ci; npm.cmd run build; npm.cmd test
-npm.cmd run test:auth; npm.cmd run test:security; npm.cmd run test:maintenance; npm.cmd run test:reliability
+npm.cmd run test:auth; npm.cmd run test:security; npm.cmd run test:maintenance; npm.cmd run test:reliability; npm.cmd run test:mixed
 ```
