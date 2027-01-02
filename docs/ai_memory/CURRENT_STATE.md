@@ -1,6 +1,6 @@
 # CURRENT_STATE — Trạng Thái Hiện Tại Dự Án (Hot Context Cho AI Agent)
 
-> **Cập nhật lần cuối:** 2027-01-02 (19:05, đồng bộ tới commit `6935102` — Mục `11.14–11.18` & sửa `_FakeConn.closed`)
+> **Cập nhật lần cuối:** 2027-01-02 (22:35, bổ sung benchmark CUDA RTX 2060 SUPER vào `docs/hieu-nang-ai.md`)
 >
 > **Giao thức gốc:** Đọc kèm `PROTOCOL.md` (v1.0, 26/12/2026 — thay thế `AGENTS.md`, `CLAUDE.md`, `CODEX.md`).
 >
@@ -34,7 +34,7 @@ Theo góp ý GVHD ngày 19/11/2026 (`docs/ke_hoach/sau_buoi_bao_cao_tien_do_2026
    - **Docker QA (`docs/benchmarks/tai-hon-hop.md`):** Đạt `npm run test:mixed` (bảo trì `200.000` phiên song song `8` máy giảm thông lượng `1,65–3,22%`; dừng đột ngột & tạm dừng Docker PostgreSQL `10,44s` hồi đủ `32/32` luồng trong `5,04s`) và `qa_biometrics.ps1 -NetworkSync` gồm `test_flapping` (`40/40` lượt phục hồi qua lỗi `429`/`503`/`504`/timeout `5,5s`, không ghi trùng).
 5. **Mục 14 (`NhatKyXacThuc`), Ngoại Tuyến SQLite Client & Xác Minh Cục Bộ (`2ba514e`, `aaaa24b`, `93eccb9` + fix `_FakeConn` 02/01):**
    - Tab con **`Xác thực AI`** (`auth_logs.sql`, `auth_logs.js`) đạt `npm run test:auth`; chế độ **Ngoại tuyến SQLite 2 lượt** đã tách sạch khỏi polling trực tuyến 3s và dừng đồng bộ khi hết phiên (Backend chưa mở `/offline-cache`).
-   - **Kiểm thử Python trên máy Nam (`6935102` + fix `_FakeConn.closed`):** `unittest` đạt **131/139 OK, 0 lỗi, 8 bỏ qua** (8 bài Docker PG QA), AI Core nhận `CUDAExecutionProvider` trên RTX 2060 SUPER.
+   - **Kiểm thử & benchmark trên máy Nam (`6935102` + fix `_FakeConn.closed`):** `unittest` đạt **131/139 OK, 0 lỗi, 8 bỏ qua** (8 bài Docker PG QA). Đã chạy `benchmark_ai_core.py --iterations 100 --profile` trên **RTX 2060 SUPER CUDA** (`28,17 ms`, giảm `35,2%`, nhanh gấp `11,72×` CPU `i7-9700K` `330,04 ms`, sai khác `0,0`, nhiệt độ `40,7→46,6°C`) và ghi vào `docs/hieu-nang-ai.md`.
 
 ---
 
@@ -46,13 +46,13 @@ Theo góp ý GVHD ngày 19/11/2026 (`docs/ke_hoach/sau_buoi_bao_cao_tien_do_2026
 | **`FaceID-Backend/`** | FastAPI (`:8000`, **19/19 route** auth + session check, tự phục hồi pool `SELECT 1`, `FACE_DB_MAX_REQUESTS=32`, `FACE_DB_STATEMENT_MS=5000`, `FACE_DB_IO_MS=8000`, `biometrics.py`) + AI Core (`:8001`, 1 luồng suy luận, `FACE_AI_CAPACITY=16`, SCRFD+ArcFace, CUDA/DirectML/CPU) | **131/139 unittest đạt** trên máy Nam + **Docker `test:mixed` & `-NetworkSync` đạt** trên máy Đức. Chưa thử `options` trên Supabase Cloud/Pooler, camera thật, Supabase Auth thật hay tải GPU 15 phút ổn định nhiệt. |
 | **`FaceID-Client/`** | PyQt6 (`camera_worker.py` bất đồng bộ + backoff `503`, `read_retry.py` giãn nhịp `1–16s` + jitter, đồng bộ ca 3s + `mo_luc` + `409`, hộp thoại `Phiên đăng nhập`, chế độ **Ngoại tuyến SQLite 2 lượt** + đồng bộ hàng chờ + xóa cache; `mock_api_client.py` đủ `--mock`) | **Đạt toàn bộ unit tests Client/Mock/Offline/ReadRetry & `-NetworkSync` (`test_flapping` 40/40)**. Nhập mã SV offline chạy ngay với Backend; Camera offline chờ `/offline-cache`; chưa test camera + Cloud thật. |
 | **`FaceID-Administration/`** *(trong monorepo)* | 1 web chung 3 vai trò (11 mục gồm tab **`Bảo mật`** `security.js` + tab con **`Xác thực AI`** `auth_logs.js` trong `Nhật ký` + Vercel Python `/api/v1/yeu-cau-khuon-mat.py` + `capture.js` mới + liên kết email) | Production ghim sạch tại **`260cef2`** (`Ignored Build Step`). Bản `6935102` đạt toàn bộ `build`, `npm test` (`1366/375`), `test:auth`, `test:security`, `test:maintenance`, `test:reliability`, `test:mixed` trên Docker. |
-| **`tools/`** *(NCKH & Vận hành)* | `capture_faces`, `face_trials`, `face_benchmark`, `liveness_lab`, `pad_calibration` (GPU/CPU + báo cáo tiếng Việt), `benchmark_ai_core`, `backup_window`, `recovery_drill`, `migrate_biometrics`, `fernet_probe` | Máy Nam có **6 lượt `Web Camera`** (`unknown`: 5 `live` chỉ 2/5 qua `0.5`, 2 lượt mới tụt `0.11–0.21`; 1 `screen` chặn 100%). **Thiếu `print`, `replay` trên `Web Camera` và chưa chạy `benchmark_ai_core` trên RTX 2060 SUPER CUDA.** |
+| **`tools/`** *(NCKH & Vận hành)* | `capture_faces`, `face_trials`, `face_benchmark`, `liveness_lab`, `pad_calibration` (GPU/CPU + báo cáo tiếng Việt), `benchmark_ai_core`, `backup_window`, `recovery_drill`, `migrate_biometrics`, `fernet_probe` | Đã xong `benchmark_ai_core` **CUDA RTX 2060 SUPER** (`28,17 ms`, `docs/hieu-nang-ai.md`). Máy Nam có **6 lượt `Web Camera`** (`unknown`: 5 `live` chỉ 2/5 qua `0.5`, 2 lượt mới tụt `0.11–0.21`; 1 `screen` chặn 100%); **còn thiếu `print` & `replay` có gắn nhãn sáng rõ ràng.** |
 
 ---
 
 ## 4. Việc Cần Làm Tiếp Theo (Theo Thứ Tự Ưu Tiên)
 
-1. **Thực nghiệm NCKH trên máy Nam (không cần Docker — RTX 2060 SUPER + `Web Camera`):** Chạy `tools/benchmark_ai_core.py --device cuda --iterations 100` để đối chiếu CUDA vs DirectML (`docs/hieu-nang-ai.md`); đo `pad_calibration.py` có chọn rõ mức sáng (`Đủ sáng`/`Thiếu sáng`/`Ngược sáng`) để giải mã 2 lượt `live` tụt điểm và thu đủ `print` + `replay`.
+1. **Thực nghiệm PAD trên máy Nam (không cần Docker — `Web Camera` + RTX 2060 SUPER):** Đo `pad_calibration.py` có chọn rõ mức sáng (`Đủ sáng`/`Thiếu sáng`/`Ngược sáng`) để giải mã 2 lượt `live` tụt điểm (`0.11–0.21`) và thu đủ `print` + `replay` phục vụ báo cáo NCKH.
 2. **Mở khóa Mục 10.2 & lộ trình phát hành đồng bộ lên Cloud/Vercel:** Khi có mật khẩu DB, hoàn tất sao lưu thật (`tools/backup_window.py`) + xác minh `FERNET_KEY` gốc; rà tương thích `options` (`statement_timeout`) với Supabase Pooler và đủ 4 gói nâng cấp đang chờ trên `main` (`10.1`, `link_auth_email`, `14`, `11.8–11.18` + `pgrst.db_pre_request` theo `docs/bao-mat-phien.md` và `check_web_contract.sql`) trước mọi lần phát hành thủ công.
 3. **Độ tin cậy phiên & kiểm chứng thiết bị thật (Mục 11.19 & Pha 2):** Phía máy Đức có Docker thử **Mục 11.19** (mất kết nối vượt mốc `60s` xác minh phiên, thu hồi quyền khi offline, dữ liệu chờ, phản hồi muộn & đăng nhập lại tài khoản khác) và kiểm tra tản nhiệt GPU; cả nhóm test webcam thật (`capture.js`), 2 máy thật với Supabase Auth QA và chốt có mở `/offline-cache` phía Backend hay không.
 

@@ -63,6 +63,28 @@ Tổng thời gian trung bình giảm 36,9% trên CPU và 31,0% trên GPU. RSS c
 
 Phiên đo phân bổ phép tính độc lập ghi nhận SCRFD có 105 sự kiện DirectML và 12 sự kiện CPU, ArcFace có 130 sự kiện DirectML và PAD có 1 sự kiện DirectML sau tối ưu đồ thị. Số sự kiện không thể hiện tỷ lệ thời gian chạy trên GPU.
 
+### Đối chiếu trên NVIDIA CUDA (RTX 2060 SUPER, 02/01/2027)
+
+Đo bổ sung ngày 02/01/2027 trên Windows, Intel Core i7-9700K @ 3,60 GHz, NVIDIA GeForce RTX 2060 SUPER 8 GB (trình điều khiển `621.47`), Python `3.14.7`, `onnxruntime-gpu 1.32.0`. Dùng nguyên kịch bản `tools/benchmark_ai_core.py --device cuda|cpu --iterations 100 --profile` trên cùng bộ ảnh nhiễu tổng hợp `640 × 480` (8 khung làm nóng, 100 khung đo mỗi cấu hình; RSS lấy từ `WorkingSetSize` qua `K32GetProcessMemoryInfo` do môi trường đo ngoại tuyến không cài sẵn `psutil`).
+
+| Thiết bị (`ORT 1.32.0`) | Cấu hình | Trung bình (ms) | P50 (ms) | P95 (ms) | RSS cuối lượt (MiB) |
+|---|---|---:|---:|---:|---:|
+| GPU CUDA (RTX 2060 SUPER) | Ban đầu (5 mô hình + PAD) | 43,46 | 42,12 | 50,64 | 1.180,4 |
+| GPU CUDA (RTX 2060 SUPER) | Tối ưu (2 mô hình + PAD) | 28,17 | 27,56 | 32,97 | 1.102,7 |
+| CPU (i7-9700K) | Ban đầu (5 mô hình + PAD) | 680,33 | 681,49 | 871,38 | 678,5 |
+| CPU (i7-9700K) | Tối ưu (2 mô hình + PAD) | 330,04 | 323,66 | 398,42 | 510,5 |
+
+| Thời gian trung bình sau tối ưu | CPU i7-9700K (ms) | GPU CUDA RTX 2060 SUPER (ms) |
+|---|---:|---:|
+| Phát hiện SCRFD (`det_10g`) | 168,39 | 13,54 |
+| Trích đặc trưng ArcFace (`w600k_r50`) | 154,54 | 5,96 |
+| Chống giả mạo thụ động (`anti-spoof-mn3`) | 3,23 | 4,89 |
+
+- Bỏ 3 mô hình phụ giúp giảm **35,2%** độ trễ trung bình trên GPU CUDA và **51,5%** trên CPU; sai khác tuyệt đối lớn nhất trên 8 khung đối chứng giữa hai cấu hình là **0,0** ở cả hai thiết bị.
+- Trên cùng máy sau tối ưu, GPU CUDA nhanh gấp **11,72 lần** CPU (ArcFace nhanh gấp `25,9×`, SCRFD nhanh gấp `12,4×`). Riêng mô hình nhỏ PAD (`128 × 128`) chạy CPU (`3,23 ms`) nhanh hơn CUDA (`4,89 ms`) do chi phí truyền dữ liệu và khởi chạy kernel GPU.
+- Phân bổ phép tính độc lập (`--profile`) xác nhận `det_10g.onnx` chạy `141` nút CUDA / `12` nút CPU, `w600k_r50.onnx` chạy `130` nút CUDA và `anti-spoof-mn3.onnx` chạy `236` nút CUDA. Nhiệt độ GPU đo bằng `nvidia-smi` tăng từ `40,7°C` (quạt `45%`, `2.298 MiB`) trước khi đo lên `46,6°C` (quạt `49%`, `1.995 MHz`, `2.311 MiB`) ngay sau lượt CUDA.
+- **Giới hạn đối chiếu:** Hai máy thử khác đồng thời CPU, GPU, phiên bản ONNX Runtime (`1.24.4` DirectML vs `1.32.0` CUDA) và tải nền hệ thống, nên số liệu chỉ dùng đối chiếu hiệu năng thực tế giữa hai cấu hình triển khai, không quy kết thuần túy cho một yếu tố đơn lẻ và không phản ánh độ chính xác nhận diện hay độ trễ mạng/CSDL.
+
 ## Kết quả tải 900 giây với AI giả lập
 
 | Máy | Giây | Yêu cầu | Yêu cầu/giây | P50 (ms) | P95 (ms) | Lớn nhất (ms) |
