@@ -74,3 +74,61 @@ Chỉ dùng chế độ này khi GPU thử là NVIDIA số 0 và có `nvidia-smi
 | Từ 78°C hoặc lỗi đo | Dừng gửi tải GPU |
 
 Các mức nhịp là lựa chọn thử nghiệm. Công cụ lấy mẫu khoảng mỗi giây và dừng sau khi phát hiện lỗi hoặc đạt mốc, có thể còn yêu cầu đang xử lý. Mỗi đợt vẫn gửi đồng thời nên P95 đo thời gian chờ phản hồi kể từ khi gửi, không bao gồm khoảng nghỉ giữa các đợt.
+
+## Đối chiếu thử tải AI Core kéo dài 15 phút trên RTX 2060 SUPER CUDA (02/01/2027)
+
+Đo bổ sung ngày 02/01/2027 trên Windows, Intel Core i7-9700K `5,0 GHz` all-core (tắt Tjunction offset), NVIDIA GeForce RTX 2060 SUPER 8 GB (trình điều khiển `621.47`), Python `3.14.7`, `onnxruntime-gpu 1.32.0`.
+
+- **Phạm vi và tách biệt so với bài trên:** Máy đo không cài Docker nên chạy trực tiếp tầng **AI Core thuần** (`FaceID-Backend/ai_service/insightface_run.py` qua `FastAPI TestClient`, `POST /api/v1/process-frame`, hàng đợi `FACE_AI_CAPACITY=16`, `1` luồng suy luận chung, cùng 16 khung nhiễu tổng hợp hạt giống `2027` có `5/16` khung dưới ngưỡng PAD `0,50`, **không qua PostgreSQL/Auth**). Giữ nguyên chốt bảo vệ tự dừng khi GPU chạm **`78°C`** và ghi `nvidia-smi` mỗi giây. Chạy liên tiếp **hai lượt đủ 15 phút (`900 giây`)** ở tốc độ tối đa không giới hạn nhịp (`8` luồng đồng thời `0–450s`, `16` luồng đồng thời `450–900s`), tổng `30 phút` liên tục.
+
+![So sánh nhiệt độ GPU GTX 1060 và RTX 2060 SUPER](benchmarks/gpu-rtx2060s-temperature.svg)
+
+### Kết quả theo giai đoạn (`8` → `16` máy đồng thời, trọn `900 giây`)
+
+| Chế độ AI trên RTX 2060 SUPER | Giai đoạn | Thời lượng | Yêu cầu | Yêu cầu/giây | Trung bình (ms) | P50 (ms) | P95 (ms) | Lớn nhất (ms) | Lỗi HTTP |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **CUDA thuần** (`FACE_DEVICE=cuda`) | 8 máy (`0–450s`) | 450,10 s | 18.672 | 41,48 | 111,40 | 117,97 | 184,00 | 421,61 | 0 |
+| **CUDA thuần** (`FACE_DEVICE=cuda`) | 16 máy (`450–900s`) | 450,07 s | 18.672 | 41,49 | 210,02 | 214,20 | 362,60 | 625,43 | 0 |
+| **CUDA thuần — Tổng 15 phút** | **8 → 16 máy** | **900,17 s** | **37.344** | **41,49** | **160,71** | **141,78** | **345,33** | **625,43** | **0** |
+| **Lai `CUDA + PAD CPU`** | 8 máy (`0–450s`) | 450,13 s | 19.288 | 42,85 | 107,89 | 114,72 | 178,28 | 386,10 | 0 |
+| **Lai `CUDA + PAD CPU`** | 16 máy (`450–900s`) | 450,24 s | 19.408 | 43,11 | 201,91 | 206,77 | 350,13 | 548,26 | 0 |
+| **Lai `CUDA + PAD CPU` — Tổng 15 phút** | **8 → 16 máy** | **900,36 s** | **38.696** | **42,98** | **155,04** | **138,02** | **332,31** | **548,26** | **0** |
+
+### Diễn biến tích lũy qua các mốc thời gian (`3 / 5 / 7,5 / 15 phút`)
+
+| Mốc | CUDA thuần (`req` · `req/s` · `P95` · nhiệt độ · xung) | Lai `CUDA + PAD CPU` (`req` · `req/s` · `P95` · nhiệt độ · xung) |
+|---|---|---|
+| **3 phút (`180s`, 8 máy)** | `7.472` · `41,50/s` · `183,9 ms` · `62,1°C` · `1.965 MHz` | `7.720` · `42,87/s` · `178,2 ms` · `67,1°C` · `1.950 MHz` |
+| **5 phút (`300s`, 8 máy)** | `12.448` · `41,47/s` · `184,1 ms` · `66,1°C` · `1.965 MHz` | `12.840` · `42,79/s` · `178,4 ms` · `66,8°C` · `1.950 MHz` |
+| **7,5 phút (`450s`, hết 8 máy)** | `18.672` · `41,48/s` · `184,0 ms` · `66,7°C` · `1.950 MHz` | `19.288` · `42,85/s` · `178,3 ms` · `67,1°C` · `1.950 MHz` |
+| **15 phút (`900s`, hết 16 máy)** | `37.344` · `41,49/s` · `345,3 ms` · `67,7°C` · `1.950 MHz` | `38.696` · `42,98/s` · `332,3 ms` · `67,6°C` · `1.950 MHz` |
+
+### Chỉ số phần cứng, nhiệt độ và kiểm tra rò rỉ bộ nhớ
+
+- [Nhật ký lấy mẫu CUDA thuần](benchmarks/gpu-rtx2060s-cuda.csv) (`857` mẫu, khởi đầu máy nguội `32,3°C`, mẫu đầu trong tải `37,1°C`).
+- [Nhật ký lấy mẫu Lai CUDA + PAD CPU](benchmarks/gpu-rtx2060s-hybrid.csv) (`857` mẫu, chạy nối tiếp ngay khi GPU đang ấm `54,9°C`, mẫu đầu trong tải `57,3°C`).
+
+| Chỉ số lấy mẫu (`nvidia-smi` ~1 giây/mẫu) | CUDA thuần (15 phút) | Lai `CUDA + PAD CPU` (15 phút) |
+|---|---|---|
+| Nhiệt độ GPU (`bắt đầu → đỉnh / cuối`) | `37,1 → 67,8°C` (cuối `67,7°C`) | `57,3 → 68,1°C` (cuối `67,6°C`) |
+| Mức sử dụng GPU (`trung vị / lớn nhất`) | `49%` / `52%` | `47%` / `49%` |
+| Quạt GPU (`phạm vi ổn định / trung vị`) | `41–77%` (trung vị `73%`)* | `55–78%` (trung vị `74%`)* |
+| Xung nhịp GPU (`nhỏ nhất / trung vị / lớn nhất`) | `1.950 / 1.950 / 2.025 MHz` | `1.830 / 1.950 / 1.965 MHz` |
+| VRAM toàn GPU (`đầu → cuối`, `min–max`) | `1.134 → 1.127 MiB` (`1.124–1.153`) | `1.074 → 1.081 MiB` (`1.067–1.098`) |
+| RSS tiến trình Python (`đầu → cuối`, `min–max`) | `1.096,6 → 1.115,2 MiB` (`1.096,6–1.119,9`) | `1.009,7 → 1.028,5 MiB` (`1.009,7–1.039,6`) |
+| RAM toàn hệ thống | `18,0–18,0%` | `18,0–19,0%` |
+| Tỷ lệ khung dưới ngưỡng PAD `0,50` | `11.670 / 37.344` (`= 5/16` chính xác) | `12.094 / 38.696` (không lỗi/NaN) |
+
+*\*Ghi chú cảm biến quạt: trình điều khiển NVIDIA `621.47` có `1/857` mẫu (`145%`) ở lượt CUDA thuần và `4/857` mẫu (`145–150%`) ở lượt lai ghi đột biến trên `100%`; toàn bộ các mẫu còn lại ổn định ở `41–78%`.*
+
+### Kiểm tra quá tải `32` máy đồng thời trên GPU thật (`FACE_AI_CAPACITY=16`)
+
+Ngay sau khi kết thúc lượt lai 15 phút, bộ thử bắn đồng thời `32` khung hình vào cùng tiến trình AI Core GPU thật:
+- Kết quả: đúng **`16` phản hồi HTTP `200`** và **`16` phản hồi HTTP `503`** (cả `16/16` có `Retry-After: 1`, thời gian từ chối lớn nhất `39,94 ms`), `0` mã trạng thái lạ.
+- Đợi `1` giây và gửi lại 1 yêu cầu đơn lẻ: phục hồi ngay **HTTP `200`** trong **`24,04 ms`**.
+
+### Kết luận và giới hạn đối chiếu
+
+1. **Đạt trọn 15 phút cho cả 8 và 16 luồng đồng thời ở tốc độ tối đa:** Cả hai lượt (`30` phút chạy liên tục tổng `76.040` khung hình AI thật, `0` lỗi) đều giữ nhiệt độ ổn định dưới **`68,1°C`** (thấp hơn ngưỡng tự dừng `78°C` gần `10°C`), xung nhịp giữ vững **`1.950 MHz`** không tụt xung do nhiệt, và **không có dấu hiệu rò rỉ VRAM hay RAM** (RSS chỉ dao động quanh `±18 MiB` suốt gần 39.000 lượt).
+2. **Hiệu quả của cấu hình lai `FACE_DEVICE=cuda` + `FACE_PAD_DEVICE=cpu` dưới tải dài hạn:** Tăng thêm **`+3,6%` thông lượng** (`42,98` vs `41,49 req/s`), giảm P95 ở 16 máy từ `362,6` xuống **`350,1 ms`**, giảm `~86 MiB` RSS và `~46 MiB` VRAM mà nhiệt độ trần vẫn giữ `67,6°C`.
+3. **Giới hạn so sánh với GTX 1060 ở đầu trang:** Bài đo trên RTX 2060 SUPER chỉ chạy tầng **AI Core thuần** (không có FastAPI điểm danh, xác thực hay PostgreSQL Docker), nên **không so sánh trực tiếp thông lượng `41,5–43,0 req/s` với `23,86 req/s` của bài đo toàn hệ thống trên GTX 1060** và chưa thay thế bước đối chiếu `HangChoDiemDanh`/`LichSuDiemDanh` sau chốt ca trên máy có Docker. Tuy nhiên, kết quả xác nhận phần cứng GPU có tản nhiệt chuẩn (quạt chủ động `73–76%`) đủ sức duy trì suy luận AI thật liên tục 15 phút cho nhóm 16 thiết bị mà không quá nhiệt.
